@@ -4,7 +4,8 @@ import { renderModel } from './engine/render/block'
 import { mapTensor } from './graph/mapping'
 import { buildGraph, buildHierarchy } from './graph/topology'
 import { fetchShardHeader, fetchInventory, clearTensorCache, indexTensors } from './graph/tensors'
-import { fetchArchSpec, fetchModelInventory, clearApiCache, HuggingFaceApiError } from './shared/api/api'
+import { fetchArchSpec, fetchModelInventory, clearApiCache, HuggingFaceApiError, generateDiagramSvg } from './shared/api/api'
+import { annotate } from './graph/mapping'
 import type { TensorInfo } from './graph/types'
 
 // Sample Qwen fixture
@@ -707,5 +708,229 @@ describe('TypeScript engine validation', () => {
     expect(onlineSpec.hidden_size).toBe(4096)
     expect(onlineSpec.num_layers).toBe(32)
     expect(onlineSpec.projector?.kind).toBe('mlp2x_gelu')
+  })
+
+  it('applies SigLIP/SigLIP2 to_diff_dict() defaults and NaFlex num_patches fallback', () => {
+    const siglip2Diff = parseConfig({
+      architectures: ['Siglip2Model'],
+      model_type: 'siglip2',
+      vision_config: {
+        model_type: 'siglip2_vision_model',
+      },
+    }, 'google/siglip2-base-patch16-224')
+    expect(siglip2Diff.modality).toBe('vision')
+    expect(siglip2Diff.vision?.hidden_size).toBe(768)
+    expect(siglip2Diff.vision?.num_layers).toBe(12)
+    expect(siglip2Diff.vision?.attention.num_heads).toBe(12)
+    expect(siglip2Diff.vision?.intermediate_size).toBe(3072)
+    expect(siglip2Diff.vision?.patch_size).toBe(16)
+    expect(siglip2Diff.vision?.image_size).toBe(224)
+    expect(siglip2Diff.vision?.num_patches).toBe(196)
+    expect(siglip2Diff.metadata_note).toContain('SiglipVisionConfig defaults')
+
+    const siglip2Naflex = parseConfig({
+      architectures: ['Siglip2VisionModel'],
+      model_type: 'siglip2_vision_model',
+      num_patches: 256,
+    }, 'google/siglip2-base-patch16-naflex')
+    expect(siglip2Naflex.vision?.hidden_size).toBe(768)
+    expect(siglip2Naflex.vision?.image_size).toBeNull()
+    expect(siglip2Naflex.vision?.num_patches).toBe(256)
+    expect(siglip2Naflex.vision?.num_vision_tokens).toBe(256)
+
+    const siglipExplicit = parseConfig({
+      architectures: ['SiglipVisionModel'],
+      model_type: 'siglip_vision_model',
+      hidden_size: 1152,
+      num_hidden_layers: 27,
+      num_attention_heads: 16,
+      intermediate_size: 4304,
+      patch_size: 14,
+      image_size: 384,
+    }, 'google/siglip-so400m-patch14-384')
+    expect(siglipExplicit.vision?.hidden_size).toBe(1152)
+    expect(siglipExplicit.vision?.num_patches).toBe(27 * 27)
+    expect(siglipExplicit.metadata_note).toBeNull()
+  })
+
+  it('verifies Mistral3 pixtral_patch_merger with norm, merging_layer, linear_1, and linear_2 without false mismatch', () => {
+    const mistral3 = parseConfig({
+      architectures: ['Mistral3ForConditionalGeneration'],
+      model_type: 'mistral3',
+      spatial_merge_size: 2,
+      vision_config: {
+        model_type: 'pixtral',
+        hidden_size: 1024,
+        num_hidden_layers: 24,
+        num_attention_heads: 16,
+        image_size: 1540,
+        patch_size: 14,
+      },
+      text_config: {
+        model_type: 'mistral',
+        hidden_size: 5120,
+        num_hidden_layers: 40,
+        num_attention_heads: 32,
+        num_key_value_heads: 8,
+        intermediate_size: 14336,
+        vocab_size: 131072,
+      },
+    }, 'mistralai/Mistral-Small-3.1-24B-Instruct-2503')
+
+    const mkTensor = (name: string, shape: number[]): TensorInfo => {
+      const numel = shape.reduce((a, b) => a * b, 1)
+      return {
+        name,
+        shape,
+        dtype: 'BF16',
+        numel,
+        bytes: numel * 2,
+        shard: 'model-00001-of-00010.safetensors',
+        layer: null,
+        module: 'unknown',
+        category: 'unknown',
+        expert: null,
+        is_verified_shape: true,
+      }
+    }
+
+    const validTensors = annotate([
+      mkTensor('multi_modal_projector.norm.weight', [1024]),
+      mkTensor('multi_modal_projector.patch_merger.merging_layer.weight', [1024, 4096]),
+      mkTensor('multi_modal_projector.linear_1.weight', [5120, 1024]),
+      mkTensor('multi_modal_projector.linear_2.weight', [5120, 5120]),
+    ])
+    const okRes = verifySpecAgainstTensors(mistral3, validTensors)
+    expect(okRes.status).toBe('verified')
+    expect(okRes.issues).toHaveLength(0)
+
+    const badL1 = annotate([
+      mkTensor('multi_modal_projector.patch_merger.merging_layer.weight', [1024, 4096]),
+      mkTensor('multi_modal_projector.linear_1.weight', [4096, 1024]),
+    ])
+    const badRes = verifySpecAgainstTensors(mistral3, badL1)
+    expect(badRes.status).toBe('mismatch')
+    expect(badRes.issues[0].code).toBe('projector_out_dim')
+  })
+
+  it('parses Qwen3-VL-MoE and Gemma 3 sliding_window_pattern layer_types accurately', () => {
+    expect(QK_NORM_MODEL_TYPES.has('qwen3_vl_moe')).toBe(true)
+    expect(QK_NORM_MODEL_TYPES.has('qwen3_vl_moe_text')).toBe(true)
+
+    const qwen3VlMoe = parseConfig({
+      architectures: ['Qwen3VLMoeForConditionalGeneration'],
+      model_type: 'qwen3_vl_moe',
+      vision_config: {
+        model_type: 'qwen3_vl_moe',
+        depth: 27,
+        hidden_size: 1152,
+        intermediate_size: 4304,
+        num_heads: 16,
+        patch_size: 16,
+        temporal_patch_size: 2,
+        spatial_merge_size: 2,
+        out_hidden_size: 2048,
+      },
+      text_config: {
+        model_type: 'qwen3_vl_moe_text',
+        hidden_size: 2048,
+        num_hidden_layers: 48,
+        num_attention_heads: 32,
+        num_key_value_heads: 4,
+        head_dim: 128,
+        moe_intermediate_size: 768,
+        num_experts: 128,
+        num_experts_per_tok: 8,
+        vocab_size: 151936,
+        rope_theta: 5000000,
+      },
+    }, 'Qwen/Qwen3-VL-30B-A3B-Instruct')
+
+    expect(qwen3VlMoe.modality).toBe('vlm')
+    expect(qwen3VlMoe.attention.qk_norm).toBe(true)
+    expect(qwen3VlMoe.is_moe).toBe(true)
+    expect(qwen3VlMoe.vision?.patch_embed_kind).toBe('conv3d')
+    expect(qwen3VlMoe.vision?.positional).toBe('rope_2d')
+    expect(qwen3VlMoe.vision?.attention.qkv_fused).toBe(true)
+    expect(qwen3VlMoe.vision?.norm_type).toBe('rmsnorm')
+    expect(qwen3VlMoe.projector?.kind).toBe('qwen_spatial_merger')
+
+    const gemma3 = parseConfig({
+      architectures: ['Gemma3ForConditionalGeneration'],
+      model_type: 'gemma3',
+      mm_tokens_per_image: 256,
+      vision_config: {
+        model_type: 'siglip_vision_model',
+        hidden_size: 1152,
+        num_hidden_layers: 27,
+        num_attention_heads: 16,
+        intermediate_size: 4304,
+        image_size: 896,
+        patch_size: 14,
+      },
+      text_config: {
+        model_type: 'gemma3_text',
+        hidden_size: 2560,
+        num_hidden_layers: 34,
+        num_attention_heads: 8,
+        num_key_value_heads: 4,
+        head_dim: 256,
+        intermediate_size: 10240,
+        vocab_size: 262208,
+        sliding_window: 1024,
+        sliding_window_pattern: 6,
+      },
+    }, 'google/gemma-3-4b-it')
+
+    expect(gemma3.layer_types).toHaveLength(34)
+    expect(gemma3.layer_types?.[0]).toBe('sliding_attention')
+    expect(gemma3.layer_types?.[5]).toBe('full_attention')
+    expect(gemma3.layer_types?.[11]).toBe('full_attention')
+    expect(gemma3.layer_types?.[29]).toBe('full_attention')
+  })
+
+  it('threads selectedVisionLayer and activeStage through generateDiagramSvg', async () => {
+    clearApiCache()
+    globalThis.fetch = vi.fn(async (url: any) => {
+      const s = String(url)
+      if (s.includes('config.json')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            architectures: ['Qwen2_5_VLForConditionalGeneration'],
+            model_type: 'qwen2_5_vl',
+            hidden_size: 3584,
+            num_hidden_layers: 28,
+            num_attention_heads: 28,
+            num_key_value_heads: 4,
+            intermediate_size: 18944,
+            vocab_size: 152064,
+            vision_config: {
+              model_type: 'qwen2_5_vl',
+              hidden_size: 1280,
+              depth: 32,
+              num_heads: 16,
+              intermediate_size: 3420,
+              patch_size: 14,
+              window_size: 112,
+              fullatt_block_indexes: [7, 15, 23, 31],
+            },
+          }),
+        } as any
+      }
+      return { ok: false, status: 404 } as any
+    }) as any
+
+    const svgVisionL7 = await generateDiagramSvg('org/qwen-vl-svg', 'preset2', {
+      selectedLayer: 0,
+      selectedVisionLayer: 7,
+      activeStage: 'vision',
+    })
+    expect(svgVisionL7).toContain('<svg')
+    expect(svgVisionL7).toContain('Full Self-Attention')
+    expect(svgVisionL7).not.toContain('Windowed')
+    expect(svgVisionL7).toContain('Vision MLP FC1')
+    expect(svgVisionL7).not.toContain('Gate Projection')
   })
 })

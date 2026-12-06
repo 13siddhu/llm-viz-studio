@@ -8,9 +8,20 @@ export const QK_NORM_MODEL_TYPES = new Set([
   'qwen3.5',
   'qwen3_vl',
   'qwen3_vl_text',
+  'qwen3_vl_moe',
+  'qwen3_vl_moe_text',
   'olmo2',
   'gemma3',
   'gemma3_text',
+])
+
+const QWEN_VL_MODEL_TYPES = new Set([
+  'qwen2_vl',
+  'qwen2_5_vl',
+  'qwen3_vl',
+  'qwen3_vl_vision',
+  'qwen3_vl_moe',
+  'qwen3_vl_moe_vision',
 ])
 export const POST_NORM_MODEL_TYPES = new Set(['olmo2'])
 export const SANDWICH_NORM_MODEL_TYPES = new Set(['gemma2', 'gemma3', 'gemma3_text'])
@@ -533,35 +544,73 @@ function parseVisionConfig(
   vcfg: Record<string, any>,
   outerCfg: Record<string, any>,
   isStandalone: boolean
-): VisionSpec {
+): { vision: VisionSpec; diffNote: string | null } {
   const vmt = String(vcfg.model_type ?? outerCfg.model_type ?? 'vision').toLowerCase()
   const outerArch = String((outerCfg.architectures && outerCfg.architectures[0]) || '')
+  const isSiglipDiff =
+    vmt === 'siglip_vision_model' ||
+    vmt === 'siglip2_vision_model' ||
+    vmt === 'siglip' ||
+    vmt === 'siglip2'
+  let diffDefaultsApplied = false
 
-  const hidden = getVal<number>(vcfg, 'hidden_size', 'embed_dim', 'd_model', 'dim')
-  const layers = getVal<number>(vcfg, 'num_hidden_layers', 'depth', 'num_layers', 'n_layer')
+  let hidden = getVal<number>(vcfg, 'hidden_size', 'embed_dim', 'd_model', 'dim')
+  let layers = getVal<number>(vcfg, 'num_hidden_layers', 'depth', 'num_layers', 'n_layer')
+  if (isSiglipDiff) {
+    // HF PretrainedConfig.to_diff_dict() strips fields matching SiglipVisionConfig/Siglip2VisionConfig defaults
+    if (hidden === null) {
+      hidden = 768
+      diffDefaultsApplied = true
+    }
+    if (layers === null) {
+      layers = 12
+      diffDefaultsApplied = true
+    }
+  }
   if (hidden === null || layers === null) {
     throw new Error(`vision config has no recognizable hidden_size/num_layers (model_type='${vmt}')`)
   }
 
   const numGlobalLayers = getVal<number>(vcfg, 'num_global_layers') ?? 0
-  const heads = getVal<number>(vcfg, 'num_attention_heads', 'num_heads', 'n_head') ?? Math.max(Math.floor(hidden / 64), 1)
+  let heads = getVal<number>(vcfg, 'num_attention_heads', 'num_heads', 'n_head')
+  if (heads === null && isSiglipDiff) {
+    heads = 12
+    diffDefaultsApplied = true
+  }
+  heads = heads ?? Math.max(Math.floor(hidden / 64), 1)
   const kvHeads = getVal<number>(vcfg, 'num_key_value_heads', 'num_kv_heads') ?? heads
   const headDim = getVal<number>(vcfg, 'head_dim') ?? Math.floor(hidden / heads)
 
-  const inter =
-    getVal<number>(vcfg, 'intermediate_size', 'ffn_dim') ??
-    (typeof vcfg.mlp_ratio === 'number' ? Math.round(hidden * vcfg.mlp_ratio) : 4 * hidden)
+  let inter = getVal<number>(vcfg, 'intermediate_size', 'ffn_dim')
+  if (inter === null && typeof vcfg.mlp_ratio === 'number') {
+    inter = Math.round(hidden * vcfg.mlp_ratio)
+  }
+  if (inter === null && isSiglipDiff) {
+    inter = 3072
+    diffDefaultsApplied = true
+  }
+  inter = inter ?? 4 * hidden
 
-  const patchSize = getVal<number>(vcfg, 'patch_size')
-  const temporalPatchSize = getVal<number>(vcfg, 'temporal_patch_size') ?? (vmt === 'qwen2_vl' || vmt === 'qwen2_5_vl' || vmt === 'qwen3_vl' ? 2 : null)
+  let patchSize = getVal<number>(vcfg, 'patch_size')
+  if (patchSize === null && isSiglipDiff) {
+    patchSize = 16
+    diffDefaultsApplied = true
+  }
+  const temporalPatchSize = getVal<number>(vcfg, 'temporal_patch_size') ?? (QWEN_VL_MODEL_TYPES.has(vmt) ? 2 : null)
   const patchEmbedKind: VisionPatchEmbedKind =
     temporalPatchSize !== null ? 'conv3d' : 'conv2d'
 
   const rawImageSize = getVal<number | [number, number]>(vcfg, 'image_size')
-  const imageSize: number | [number, number] | null =
+  const explicitNullImageSize = vcfg.image_size === null
+  const hasExplicitNumPatches = typeof vcfg.num_patches === 'number' && vcfg.num_patches > 0
+  let imageSize: number | [number, number] | null =
     typeof rawImageSize === 'number' || (Array.isArray(rawImageSize) && rawImageSize.length === 2)
       ? rawImageSize
       : null
+  if (imageSize === null && isSiglipDiff && !explicitNullImageSize && !hasExplicitNumPatches) {
+    imageSize = 224
+    diffDefaultsApplied = true
+  }
 
   const numChannels = getVal<number>(vcfg, 'num_channels', 'in_chans', 'in_channels') ?? 3
 
@@ -572,6 +621,8 @@ function parseVisionConfig(
     } else {
       numPatches = Math.floor(imageSize[0] / patchSize) * Math.floor(imageSize[1] / patchSize)
     }
+  } else if (hasExplicitNumPatches) {
+    numPatches = vcfg.num_patches
   }
 
   const noClsTypes = new Set([
@@ -584,6 +635,9 @@ function parseVisionConfig(
     'qwen2_vl',
     'qwen2_5_vl',
     'qwen3_vl',
+    'qwen3_vl_vision',
+    'qwen3_vl_moe',
+    'qwen3_vl_moe_vision',
     'pixtral',
   ])
   const explicitCls = getVal<boolean>(vcfg, 'class_token', 'use_cls_token')
@@ -593,7 +647,7 @@ function parseVisionConfig(
 
   const ropeTheta = getVal<number>(vcfg, 'rope_theta')
   let positional: VisionPositionalKind = 'learned_abs'
-  if (vmt === 'qwen2_vl' || vmt === 'qwen2_5_vl' || vmt === 'qwen3_vl' || vmt === 'pixtral') {
+  if (QWEN_VL_MODEL_TYPES.has(vmt) || vmt === 'pixtral') {
     positional = 'rope_2d'
   } else if (vmt === 'mllama' || vmt === 'mllama_vision_model') {
     positional = 'gated_tile_learned'
@@ -601,20 +655,20 @@ function parseVisionConfig(
     positional = 'rope_2d'
   }
 
-  const activation = getVal<string>(vcfg, 'hidden_act', 'hidden_activation') ?? (vmt.startsWith('clip') ? 'quick_gelu' : 'gelu')
+  const activation =
+    getVal<string>(vcfg, 'hidden_act', 'hidden_activation') ??
+    (vmt.startsWith('clip') ? 'quick_gelu' : isSiglipDiff ? 'gelu_pytorch_tanh' : 'gelu')
   const mlpType: 'mlp' | 'swiglu' =
     vcfg.use_swiglu_ffn === true ||
     vmt === 'pixtral' ||
-    ((vmt === 'qwen2_5_vl' || vmt === 'qwen3_vl') && activation === 'silu')
+    ((vmt === 'qwen2_5_vl' || vmt === 'qwen3_vl' || vmt === 'qwen3_vl_vision' || vmt === 'qwen3_vl_moe' || vmt === 'qwen3_vl_moe_vision') && activation === 'silu')
       ? 'swiglu'
       : 'mlp'
 
   const normType: 'layernorm' | 'rmsnorm' =
     vcfg.norm_type === 'rmsnorm' ||
     'rms_norm_eps' in vcfg ||
-    vmt === 'qwen2_vl' ||
-    vmt === 'qwen2_5_vl' ||
-    vmt === 'qwen3_vl' ||
+    QWEN_VL_MODEL_TYPES.has(vmt) ||
     vmt === 'pixtral'
       ? 'rmsnorm'
       : 'layernorm'
@@ -628,9 +682,7 @@ function parseVisionConfig(
     vmt === 'internvl_vision'
 
   const qkvFused =
-    vmt === 'qwen2_vl' ||
-    vmt === 'qwen2_5_vl' ||
-    vmt === 'qwen3_vl' ||
+    QWEN_VL_MODEL_TYPES.has(vmt) ||
     vmt === 'intern_vit_6b' ||
     vmt === 'internvl_vision'
 
@@ -717,7 +769,10 @@ function parseVisionConfig(
   }
 
   visionSpec.estimated_params = estimateVisionParams(visionSpec)
-  return visionSpec
+  const diffNote = diffDefaultsApplied
+    ? 'Base SiglipVisionConfig defaults applied for omitted HF diff_dict fields'
+    : null
+  return { vision: visionSpec, diffNote }
 }
 
 function parseProjectorConfig(
@@ -730,7 +785,7 @@ function parseProjectorConfig(
   const vmt = vision.model_type.toLowerCase()
   const outDim = textSpec.hidden_size
 
-  if (mt === 'qwen2_vl' || mt === 'qwen2_5_vl' || mt === 'qwen3_vl') {
+  if (QWEN_VL_MODEL_TYPES.has(mt)) {
     const mergeSize = vcfg.spatial_merge_size ?? rawCfg.spatial_merge_size ?? 2
     const inDim = vision.hidden_size * mergeSize * mergeSize
     const projOut = vcfg.out_hidden_size ?? outDim
@@ -1109,6 +1164,14 @@ function parseTextSpec(
 
   const { bytes: dtypeBytes, dtype: dtypeName, assumed: dtypeAssumed } = dtypeFromConfig(cfg)
 
+  const layerTypes: string[] | null = Array.isArray(cfg.layer_types)
+    ? cfg.layer_types
+    : typeof cfg.sliding_window_pattern === 'number' && cfg.sliding_window_pattern > 1
+      ? Array.from({ length: layers }, (_, i) =>
+          (i + 1) % cfg.sliding_window_pattern === 0 ? 'full_attention' : 'sliding_attention'
+        )
+      : null
+
   const spec: ArchSpec = {
     name,
     model_type: modelType,
@@ -1132,7 +1195,7 @@ function parseTextSpec(
     parallel_block: parallelBlock,
     tied_embeddings: tiedEmbeddings,
     mlp_bias: mlpBias,
-    layer_types: Array.isArray(cfg.layer_types) ? cfg.layer_types : null,
+    layer_types: layerTypes,
     total_params: 0,
     active_params: 0,
     embed_params: 0,
@@ -1190,7 +1253,7 @@ export function parseConfig(rawCfg: Record<string, any>, name = 'model'): ArchSp
 
   if (isPureVision) {
     const vcfg = hasVisionCfg ? rawCfg.vision_config : rawCfg
-    const vision = parseVisionConfig(vcfg, rawCfg, true)
+    const { vision, diffNote } = parseVisionConfig(vcfg, rawCfg, true)
     const patchSize = vision.patch_size ?? 0
     const embedParams =
       (patchSize > 0
@@ -1201,6 +1264,11 @@ export function parseConfig(rawCfg: Record<string, any>, name = 'model'): ArchSp
       (vision.positional === 'learned_abs' && vision.num_vision_tokens != null
         ? vision.num_vision_tokens * vision.hidden_size
         : 0)
+
+    const notes = [
+      isDualEncoder ? 'Dual-encoder contrastive model; showing Vision Encoder' : null,
+      diffNote,
+    ].filter(Boolean)
 
     const spec: ArchSpec = {
       name,
@@ -1252,7 +1320,7 @@ export function parseConfig(rawCfg: Record<string, any>, name = 'model'): ArchSp
       vision,
       projector: null,
       fusion: null,
-      metadata_note: isDualEncoder ? 'Dual-encoder contrastive model; showing Vision Encoder' : null,
+      metadata_note: notes.length > 0 ? notes.join(' · ') : null,
       verification: null,
     }
     return spec
@@ -1261,7 +1329,7 @@ export function parseConfig(rawCfg: Record<string, any>, name = 'model'): ArchSp
   // 3. VLM (Composite Vision + Text)
   if (hasVisionCfg && (hasTextSubCfg || hasTopLevelText)) {
     const vcfg = rawCfg.vision_config
-    const vision = parseVisionConfig(vcfg, rawCfg, false)
+    const { vision, diffNote: visionDiffNote } = parseVisionConfig(vcfg, rawCfg, false)
     const textRaw = rawCfg.text_config ?? rawCfg.llm_config ?? rawCfg
     const mergedTextCfg: Record<string, any> = {
       ...textRaw,
@@ -1276,6 +1344,7 @@ export function parseConfig(rawCfg: Record<string, any>, name = 'model'): ArchSp
     const fusion = parseFusionConfig(rawCfg, textRaw)
     const crossParams = estimateCrossAttnParams(textSpec, fusion)
 
+    const notes = [textSpec.metadata_note, visionDiffNote].filter(Boolean)
     textSpec.modality = 'vlm'
     textSpec.vision = vision
     textSpec.projector = projector
@@ -1283,6 +1352,7 @@ export function parseConfig(rawCfg: Record<string, any>, name = 'model'): ArchSp
     textSpec.total_params = textSpec.total_params + vision.estimated_params + projector.estimated_params + crossParams
     textSpec.active_params = textSpec.active_params + vision.estimated_params + projector.estimated_params + crossParams
     textSpec.estimated_params = textSpec.total_params
+    textSpec.metadata_note = notes.length > 0 ? notes.join(' · ') : null
     return textSpec
   }
 
@@ -1435,40 +1505,91 @@ export function verifySpecAgainstTensors(
   // 3. Projector input/output checks
   if (spec.projector && spec.projector.kind !== 'none') {
     const p = spec.projector
-    const firstLinear = tensors.find(
-      t =>
-        (t.module === 'projector_linear1' || t.module === 'projector_linear' || t.module === 'projector_merger') &&
-        t.name.endsWith('.weight') &&
-        Array.isArray(t.shape) &&
-        t.shape.length === 2
-    )
-    if (firstLinear?.shape) {
-      const [outDim, inDim] = firstLinear.shape
-      if (inDim !== p.in_dim && outDim !== p.in_dim) {
-        issues.push({
-          code: 'projector_in_dim',
-          severity: 'mismatch',
-          tensorName: firstLinear.name,
-          message: `Projector weight shape [${outDim}, ${inDim}] does not match expected in_dim=${p.in_dim}`,
-        })
+    const isProjWeight = (t: TensorInfo, ...modules: string[]) =>
+      modules.includes(t.module) &&
+      (t.name.endsWith('.weight') || t.name.endsWith('mm_input_projection_weight')) &&
+      Array.isArray(t.shape) &&
+      t.shape.length === 2
+
+    if (p.kind === 'pixtral_patch_merger') {
+      const mergerWeight = tensors.find(t => isProjWeight(t, 'projector_merger'))
+      if (mergerWeight?.shape) {
+        const [outDim, inDim] = mergerWeight.shape
+        if (inDim !== p.in_dim && outDim !== p.in_dim) {
+          issues.push({
+            code: 'projector_in_dim',
+            severity: 'mismatch',
+            tensorName: mergerWeight.name,
+            message: `Projector weight shape [${outDim}, ${inDim}] does not match expected in_dim=${p.in_dim}`,
+          })
+        }
       }
-    }
-    const lastLinear = tensors.find(
-      t =>
-        (t.module === 'projector_linear2' || t.module === 'projector_linear' || t.module === 'projector_merger') &&
-        (t.name.endsWith('.weight') || t.name.endsWith('mm_input_projection_weight')) &&
-        Array.isArray(t.shape) &&
-        t.shape.length === 2
-    )
-    if (lastLinear?.shape) {
-      const [d0, d1] = lastLinear.shape
-      if (d0 !== p.out_dim && d1 !== p.out_dim) {
-        issues.push({
-          code: 'projector_out_dim',
-          severity: 'mismatch',
-          tensorName: lastLinear.name,
-          message: `Projector output weight shape [${d0}, ${d1}] does not match expected out_dim=${p.out_dim}`,
-        })
+      const l1Weight = tensors.find(t => isProjWeight(t, 'projector_linear1'))
+      const l2Weight = tensors.find(t => isProjWeight(t, 'projector_linear2'))
+      if (l1Weight?.shape) {
+        const [d0, d1] = l1Weight.shape
+        const expectedIn = spec.vision?.hidden_size
+        const matchesOut = d0 === p.out_dim || d1 === p.out_dim
+        const matchesIn = !expectedIn || d0 === expectedIn || d1 === expectedIn
+        if (!matchesOut || !matchesIn) {
+          issues.push({
+            code: 'projector_out_dim',
+            severity: 'mismatch',
+            tensorName: l1Weight.name,
+            message: `Projector linear_1 weight shape [${d0}, ${d1}] does not match expected [${p.out_dim}, ${expectedIn ?? '?'}]`,
+          })
+        }
+      }
+      if (l2Weight?.shape) {
+        const [d0, d1] = l2Weight.shape
+        if (d0 !== p.out_dim && d1 !== p.out_dim) {
+          issues.push({
+            code: 'projector_out_dim',
+            severity: 'mismatch',
+            tensorName: l2Weight.name,
+            message: `Projector output weight shape [${d0}, ${d1}] does not match expected out_dim=${p.out_dim}`,
+          })
+        }
+      }
+      if (!l1Weight && !l2Weight && mergerWeight?.shape) {
+        const [d0, d1] = mergerWeight.shape
+        if (d0 !== p.out_dim && d1 !== p.out_dim) {
+          issues.push({
+            code: 'projector_out_dim',
+            severity: 'mismatch',
+            tensorName: mergerWeight.name,
+            message: `Projector output weight shape [${d0}, ${d1}] does not match expected out_dim=${p.out_dim}`,
+          })
+        }
+      }
+    } else {
+      const firstLinear = tensors.find(t =>
+        isProjWeight(t, 'projector_linear1', 'projector_linear', 'projector_merger')
+      )
+      if (firstLinear?.shape) {
+        const [outDim, inDim] = firstLinear.shape
+        if (inDim !== p.in_dim && outDim !== p.in_dim) {
+          issues.push({
+            code: 'projector_in_dim',
+            severity: 'mismatch',
+            tensorName: firstLinear.name,
+            message: `Projector weight shape [${outDim}, ${inDim}] does not match expected in_dim=${p.in_dim}`,
+          })
+        }
+      }
+      const lastLinear = tensors.find(t =>
+        isProjWeight(t, 'projector_linear2', 'projector_linear', 'projector_merger')
+      )
+      if (lastLinear?.shape) {
+        const [d0, d1] = lastLinear.shape
+        if (d0 !== p.out_dim && d1 !== p.out_dim) {
+          issues.push({
+            code: 'projector_out_dim',
+            severity: 'mismatch',
+            tensorName: lastLinear.name,
+            message: `Projector output weight shape [${d0}, ${d1}] does not match expected out_dim=${p.out_dim}`,
+          })
+        }
       }
     }
   }

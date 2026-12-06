@@ -2492,6 +2492,23 @@ function buildProjectorNode(
   } else if (proj.kind === 'pixtral_patch_merger') {
     label = `Pixtral Patch Merger (${proj.spatial_merge_size}×${proj.spatial_merge_size})`
     badge = 'MERGER'
+    const hasMlp = l1Ts.length > 0 || l2Ts.length > 0
+    const mergerOutDim = hasMlp ? vision.hidden_size : proj.out_dim
+    if (normTs.length > 0) {
+      children.push({
+        id: 'proj_norm',
+        kind: 'norm_1',
+        label: 'Projector RMSNorm',
+        sublabel: `[${vision.hidden_size}]`,
+        badge: 'NORM',
+        component: 'projector',
+        tensors: normTs.map(tref),
+        ...resolveParamInfo(normTs, vision.hidden_size),
+        shape_str: normTs[0]?.shape ? getShapeStr(normTs[0].shape) : `[${vision.hidden_size}]`,
+        is_expandable: false,
+        default_detail_level: 2,
+      })
+    }
     children.push(
       {
         id: 'proj_spatial_merge',
@@ -2507,16 +2524,57 @@ function buildProjectorNode(
         id: 'proj_linear',
         kind: 'fc1',
         label: 'Merging Projection',
-        sublabel: `${proj.in_dim} → ${proj.out_dim}`,
+        sublabel: `${proj.in_dim} → ${mergerOutDim}`,
         badge: 'LINEAR',
         component: 'projector',
         tensors: mergerTs.map(tref),
-        ...resolveParamInfo(mergerTs, proj.in_dim * proj.out_dim),
-        shape_str: linearShapeStr(mergerTs, proj.in_dim, proj.out_dim),
+        ...resolveParamInfo(mergerTs, proj.in_dim * mergerOutDim),
+        shape_str: linearShapeStr(mergerTs, proj.in_dim, mergerOutDim),
         is_expandable: false,
         default_detail_level: 2,
       }
     )
+    if (l1Ts.length > 0) {
+      children.push({
+        id: 'proj_fc1',
+        kind: 'fc1',
+        label: 'Projector Linear 1',
+        sublabel: `${vision.hidden_size} → ${proj.out_dim}`,
+        badge: 'LINEAR',
+        component: 'projector',
+        tensors: l1Ts.map(tref),
+        ...resolveParamInfo(l1Ts, vision.hidden_size * proj.out_dim),
+        shape_str: linearShapeStr(l1Ts, vision.hidden_size, proj.out_dim),
+        is_expandable: false,
+        default_detail_level: 2,
+      })
+    }
+    if (l1Ts.length > 0 && l2Ts.length > 0) {
+      children.push({
+        id: 'proj_act',
+        kind: 'act_op',
+        label: 'GELU Activation',
+        badge: 'ACTIVATION',
+        component: 'projector',
+        is_expandable: false,
+        default_detail_level: 3,
+      })
+    }
+    if (l2Ts.length > 0) {
+      children.push({
+        id: 'proj_fc2',
+        kind: 'fc2',
+        label: 'Projector Linear 2',
+        sublabel: `${proj.out_dim} → ${proj.out_dim}`,
+        badge: 'LINEAR',
+        component: 'projector',
+        tensors: l2Ts.map(tref),
+        ...resolveParamInfo(l2Ts, proj.out_dim * proj.out_dim),
+        shape_str: linearShapeStr(l2Ts, proj.out_dim, proj.out_dim),
+        is_expandable: false,
+        default_detail_level: 2,
+      })
+    }
   } else if (proj.kind === 'mlp2x_gelu') {
     label = '2-Layer MLP Projector'
     badge = 'MLP PROJ'

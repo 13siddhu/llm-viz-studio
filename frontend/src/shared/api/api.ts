@@ -233,7 +233,10 @@ export async function generateDiagramSvg(
     verifySpecAgainstTensors(spec, annotated, inv.coverage)
   }
 
-  const tree = buildSemanticTree(spec, annotated, workspaceState?.selectedLayer || 0)
+  const selectedLayer = workspaceState?.selectedLayer || 0
+  const selectedVisionLayer = workspaceState?.selectedVisionLayer || 0
+  const activeStage = workspaceState?.activeStage ?? 'all'
+  const tree = buildSemanticTree(spec, annotated, selectedLayer, selectedVisionLayer)
 
   let state: WorkspaceState
   if (mode === 'workspace' && workspaceState) {
@@ -241,7 +244,9 @@ export async function generateDiagramSvg(
       preset: workspaceState.preset || 1,
       expandedIds: workspaceState.expandedIds || new Set(),
       collapsedIds: workspaceState.collapsedIds || new Set(),
-      selectedLayer: workspaceState.selectedLayer || 0,
+      selectedLayer,
+      selectedVisionLayer,
+      activeStage,
       selectedNodeId: null,
       focusedNodeId: workspaceState.focusedNodeId || null,
     }
@@ -251,7 +256,9 @@ export async function generateDiagramSvg(
       preset: p,
       expandedIds: new Set(),
       collapsedIds: new Set(),
-      selectedLayer: workspaceState?.selectedLayer || 0,
+      selectedLayer,
+      selectedVisionLayer,
+      activeStage,
       selectedNodeId: null,
       focusedNodeId: null,
     }

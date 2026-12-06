@@ -147,11 +147,21 @@ describe('Module Mapping Precedence and Recognition (Phase 2.2)', () => {
     expect(mapTensorDetailed('model.visual.merger.mlp.0.weight')).toMatchObject({ component: 'projector', module: 'projector_linear1' })
     expect(mapTensorDetailed('model.visual.merger.mlp.2.weight')).toMatchObject({ component: 'projector', module: 'projector_linear2' })
 
-    // InternVL, Gemma 3, Pixtral, LLaVA projectors
+    // Qwen3-VL / Qwen3-VL-MoE visual linear_fc1/fc2, pos_embed, and merger linear_fc1/fc2
+    expect(mapTensorDetailed('model.visual.pos_embed.weight')).toMatchObject({ component: 'vision', module: 'vision_pos_embed' })
+    expect(mapTensorDetailed('visual.pos_embed.weight')).toMatchObject({ component: 'vision', module: 'vision_pos_embed' })
+    expect(mapTensorDetailed('model.visual.blocks.2.mlp.linear_fc1.weight')).toMatchObject({ component: 'vision', layer: 2, module: 'vision_fc1' })
+    expect(mapTensorDetailed('model.visual.blocks.2.mlp.linear_fc2.bias')).toMatchObject({ component: 'vision', layer: 2, module: 'vision_fc2' })
+    expect(mapTensorDetailed('model.visual.merger.linear_fc1.weight')).toMatchObject({ component: 'projector', module: 'projector_linear1' })
+    expect(mapTensorDetailed('model.visual.merger.linear_fc2.bias')).toMatchObject({ component: 'projector', module: 'projector_linear2' })
+
+    // InternVL, Gemma 3, Pixtral, Mistral3, LLaVA projectors
     expect(mapTensorDetailed('mlp1.0.weight')).toMatchObject({ component: 'projector', module: 'projector_norm' })
     expect(mapTensorDetailed('mlp1.1.weight')).toMatchObject({ component: 'projector', module: 'projector_linear1' })
     expect(mapTensorDetailed('mlp1.3.weight')).toMatchObject({ component: 'projector', module: 'projector_linear2' })
     expect(mapTensorDetailed('multi_modal_projector.mm_soft_emb_norm.weight')).toMatchObject({ component: 'projector', module: 'projector_norm' })
+    expect(mapTensorDetailed('multi_modal_projector.norm.weight')).toMatchObject({ component: 'projector', module: 'projector_norm', category: 'projector' })
+    expect(mapTensorDetailed('model.multi_modal_projector.norm.bias')).toMatchObject({ component: 'projector', module: 'projector_norm', category: 'projector' })
     expect(mapTensorDetailed('multi_modal_projector.mm_input_projection_weight')).toMatchObject({ component: 'projector', module: 'projector_linear' })
     expect(mapTensorDetailed('vision_tower.patch_conv.weight')).toMatchObject({ component: 'vision', module: 'vision_patch_embed' })
     expect(mapTensorDetailed('multi_modal_projector.patch_merger.merging_layer.weight')).toMatchObject({ component: 'projector', module: 'projector_merger' })
