@@ -314,6 +314,27 @@ describe('unified interactive diagram viewer test', () => {
     })
     expect(container.querySelector('.contextual-inspector-panel h3')?.textContent).toMatch(/attention/i)
 
+    // 3D stage keyboard shortcuts: Space Play/Pause, ]/[ Step, r Reset
+    const stageEl = container.querySelector<HTMLElement>('.interactive-stage.is-spatial')!
+    await act(async () => {
+      stageEl.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }))
+    })
+    expect(scene3d().getAttribute('data-playing')).toBe('true')
+    await act(async () => {
+      stageEl.dispatchEvent(new KeyboardEvent('keydown', { key: ']', bubbles: true }))
+    })
+    expect(scene3d().getAttribute('data-playing')).toBe('false')
+    expect(scene3d().getAttribute('data-stage-index')).toBe('1')
+    await act(async () => {
+      stageEl.dispatchEvent(new KeyboardEvent('keydown', { key: '[', bubbles: true }))
+    })
+    expect(scene3d().getAttribute('data-stage-index')).toBe('0')
+    const resetBefore = Number(scene3d().getAttribute('data-reset-trigger'))
+    await act(async () => {
+      stageEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', bubbles: true }))
+    })
+    expect(Number(scene3d().getAttribute('data-reset-trigger'))).toBeGreaterThan(resetBefore)
+
     // Switch back to 2D and toggle attention via keyboard Enter
     await act(async () => viewButton('2D').click())
     expect(container.querySelector('[data-testid="scene-3d-canvas"]')).toBeNull()
@@ -556,11 +577,33 @@ describe('unified interactive diagram viewer test', () => {
     })
     expect(container.querySelector('.export-menu-dropdown')).toBeNull()
 
-    // Switch to 3D and verify Export 3D label
+    // Switch to 3D and verify Export 3D label + Native image preset default
     const view3dBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('[aria-label="Diagram view"] button'))
       .find(b => b.textContent === '3D')!
     await act(async () => view3dBtn.click())
+    await act(async () => {
+      await new Promise(r => setTimeout(r, 25))
+    })
     expect(exportBtn().textContent).toContain('Export 3D')
+    const imageSelect = container.querySelector<HTMLSelectElement>('#flow-sim-image-preset')!
+    expect(imageSelect.value).toBe('native')
+
+    // Compare pure Vision vs pure Vision hides LLM-only rows
+    await act(async () => container.querySelector<HTMLButtonElement>('.btn-compare')!.click())
+    const cmpInput = container.querySelector<HTMLInputElement>('#compare-model-input')!
+    await act(async () => {
+      setNativeInputValue(cmpInput, 'google/vit-base-patch16-224')
+    })
+    await act(async () => {
+      await new Promise(r => setTimeout(r, 400))
+    })
+    const visionCmpText = container.querySelector('.compare-table')?.textContent ?? ''
+    expect(visionCmpText).toContain('Vision Hidden')
+    expect(visionCmpText).not.toContain('Vocab Size')
+    expect(visionCmpText).not.toContain('KV Cache / Token')
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
 
     // Quick Switcher Enter submit switches model
     const quickInput = container.querySelector<HTMLInputElement>('input[aria-label="Switch model"]')!

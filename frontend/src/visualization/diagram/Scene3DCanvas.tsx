@@ -3,7 +3,13 @@ import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import type { ArchSpec } from '../../engine/spec'
 import type { DetailPreset, DiagramLayout, LayoutedNode } from '../../engine/semantic/types'
-import type { FlowStage, FlowToken, VisionPatchGrid } from '../../engine/semantic/flowSimulation'
+import {
+  DEFAULT_FLOW_PROMPT,
+  tokenizePrompt,
+  type FlowStage,
+  type FlowToken,
+  type VisionPatchGrid,
+} from '../../engine/semantic/flowSimulation'
 import { resolveMaskMode, visibleTensorNodes } from '../../engine/semantic/tensorScene'
 import { fmtParams } from '../../shared/model-metadata/types'
 import {
@@ -51,6 +57,7 @@ export interface Scene3DCanvasProps {
   followCamera: boolean
   playbackSpeed: number
   resetTrigger?: number
+  onRegisterCapturePng?: (fn: (() => Promise<Blob | null>) | null) => void
 }
 
 interface HoverTooltipData {
@@ -90,8 +97,6 @@ interface AnimatedConduit {
 const WORLD_SCALE = 0.055
 
 const SMALL_VECTOR_KINDS = new Set([
-  'residual_add_1',
-  'residual_add_2',
   'q_norm',
   'k_norm',
   'qk_norm',
@@ -308,10 +313,13 @@ export function Scene3DCanvas({
   followCamera,
   playbackSpeed,
   resetTrigger = 0,
+  onRegisterCapturePng,
 }: Scene3DCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const labelOverlayRef = useRef<HTMLDivElement | null>(null)
+  const stageHudRef = useRef<HTMLDivElement | null>(null)
   const [webglUnavailable, setWebglUnavailable] = useState(false)
+  const [contextLost, setContextLost] = useState(false)
   const [tooltip, setTooltip] = useState<HoverTooltipData | null>(null)
 
   const activeStage = flowTimeline[Math.max(0, Math.min(flowTimeline.length - 1, activeStageIndex))] ?? null
@@ -336,6 +344,8 @@ export function Scene3DCanvas({
 
   const onSelectNodeRef = useRef(onSelectNode)
   onSelectNodeRef.current = onSelectNode
+  const onRegisterCapturePngRef = useRef(onRegisterCapturePng)
+  onRegisterCapturePngRef.current = onRegisterCapturePng
 
   // Camera control & yield state
   const cameraRefs = useRef<{
@@ -347,6 +357,7 @@ export function Scene3DCanvas({
     lerpTargetLook: THREE.Vector3 | null
     userOverrideUntil: number
     isDragging: boolean
+    forceLerp: boolean
   }>({
     camera: null,
     controls: null,
@@ -356,24 +367,21 @@ export function Scene3DCanvas({
     lerpTargetLook: null,
     userOverrideUntil: 0,
     isDragging: false,
+    forceLerp: false,
   })
+  const prevFollowCameraRef = useRef(followCamera)
 
   const nodePositionsRef = useRef<Map<string, THREE.Vector3>>(new Map())
   const handlesRef = useRef<SceneModelAnimHandle[]>([])
 
-  // Normalized token display list
+  // Normalized token display list (consistent with flowSimulation DEFAULT_FLOW_PROMPT fallback)
   const displayTokens: TokenDisplayItem[] = useMemo(() => {
-    if (flowTokens && flowTokens.length > 0) {
-      return flowTokens.map(t => ({ index: t.index, text: t.text, tokenId: t.tokenId }))
-    }
-    return [
-      { index: 0, text: 'The', tokenId: 791 },
-      { index: 1, text: 'capital', tokenId: 6864 },
-      { index: 2, text: 'of', tokenId: 315 },
-      { index: 3, text: 'France', tokenId: 9822 },
-      { index: 4, text: 'is', tokenId: 374 },
-    ]
-  }, [flowTokens])
+    const src =
+      flowTokens && flowTokens.length > 0
+        ? flowTokens
+        : tokenizePrompt(DEFAULT_FLOW_PROMPT, spec)
+    return src.map(t => ({ index: t.index, text: t.text, tokenId: t.tokenId }))
+  }, [flowTokens, spec])
 
   const displayVisionGrid: VisionGridDisplay = useMemo(() => {
     if (visionGrid) return visionGrid
@@ -390,6 +398,11 @@ export function Scene3DCanvas({
       spatialMergeSize: spec.projector?.spatial_merge_size ?? 2,
     }
   }, [visionGrid, spec])
+
+  const displayTokensRef = useRef(displayTokens)
+  displayTokensRef.current = displayTokens
+  const displayVisionGridRef = useRef(displayVisionGrid)
+  displayVisionGridRef.current = displayVisionGrid
 
   // Compute target camera goal when activeStage changes or followCamera toggles on
   const focusCameraOnTargetIds = useCallback((targetIds: string[], immediate = false) => {
@@ -419,23 +432,35 @@ export function Scene3DCanvas({
     }
   }, [])
 
-  // Trigger camera reset when resetTrigger increments
+  // Trigger camera reset when resetTrigger increments (works even when followCamera is disabled)
   useEffect(() => {
     if (resetTrigger === 0) return
     const camState = cameraRefs.current
     camState.userOverrideUntil = 0
+    camState.forceLerp = true
     camState.lerpTargetPos = camState.defaultPos.clone()
     camState.lerpTargetLook = camState.defaultTarget.clone()
   }, [resetTrigger])
 
-  // Clear user override when followCamera is re-enabled and focus active stage
+  // Clear user override only when followCamera transitions false -> true, never on activeStage ticks
   useEffect(() => {
+    const justEnabledFollow = followCamera && !prevFollowCameraRef.current
+    prevFollowCameraRef.current = followCamera
+
+    const camState = cameraRefs.current
     if (!followCamera) {
-      cameraRefs.current.lerpTargetPos = null
-      cameraRefs.current.lerpTargetLook = null
+      if (!camState.forceLerp) {
+        camState.lerpTargetPos = null
+        camState.lerpTargetLook = null
+      }
       return
     }
-    cameraRefs.current.userOverrideUntil = 0
+    if (justEnabledFollow) {
+      camState.userOverrideUntil = 0
+    }
+    if (camState.isDragging || performance.now() < camState.userOverrideUntil) {
+      return
+    }
     if (activeStage?.targetNodeIds?.length) {
       focusCameraOnTargetIds(activeStage.targetNodeIds)
     }
@@ -481,11 +506,17 @@ export function Scene3DCanvas({
       if (preds.length > 0 && h.updatePredictions) {
         h.updatePredictions(preds)
       }
+      if (h.updateTokens) {
+        h.updateTokens(displayTokens)
+      }
       if (h.updateEmbedRows) {
         h.updateEmbedRows(displayTokens)
       }
+      if (h.updateVisionGrid) {
+        h.updateVisionGrid(displayVisionGrid)
+      }
     }
-  }, [activeStage, defaultAttentionByStream, defaultMoeRouting, defaultPredictions, displayTokens])
+  }, [activeStage, defaultAttentionByStream, defaultMoeRouting, defaultPredictions, displayTokens, displayVisionGrid])
 
   // Build and manage WebGL2 scene lifecycle
   useEffect(() => {
@@ -537,6 +568,7 @@ export function Scene3DCanvas({
     // Immediately yield camera auto-follow whenever the user orbits or zooms
     const onControlStart = () => {
       cameraRefs.current.isDragging = true
+      cameraRefs.current.forceLerp = false
       cameraRefs.current.userOverrideUntil = performance.now() + 4500
       cameraRefs.current.lerpTargetPos = null
       cameraRefs.current.lerpTargetLook = null
@@ -547,6 +579,17 @@ export function Scene3DCanvas({
     }
     controls.addEventListener('start', onControlStart)
     controls.addEventListener('end', onControlEnd)
+
+    const onContextLost = (e: Event) => {
+      e.preventDefault()
+      setContextLost(true)
+    }
+    const onContextRestored = () => {
+      setContextLost(false)
+    }
+    renderer.domElement.addEventListener('webglcontextlost', onContextLost)
+    renderer.domElement.addEventListener('webglcontextrestored', onContextRestored)
+    setContextLost(false)
 
     // Studio Lighting
     const ambient = new THREE.AmbientLight('#dbeafe', 0.85)
@@ -575,6 +618,9 @@ export function Scene3DCanvas({
       return true
     })
 
+    const initTokens = displayTokensRef.current
+    const initVisionGrid = displayVisionGridRef.current
+
     // Build 3D models per node
     const boxBounds = new THREE.Box3()
     for (const node of visibleNodes) {
@@ -586,11 +632,11 @@ export function Scene3DCanvas({
       const kind = node.kind
 
       if (kind === 'tokens_io' || kind === 'tokenized_text' || kind === 'sample_input') {
-        handle = buildTokenStreamAndTokenizerModel(reg, node.id, node, displayTokens, dims.width, dims.height * 1.4, dims.depth)
+        handle = buildTokenStreamAndTokenizerModel(reg, node.id, node, initTokens, dims.width, dims.height * 1.4, dims.depth)
       } else if (kind === 'embedding') {
-        handle = buildEmbeddingLutBedModel(reg, node.id, node, displayTokens, dims.width, dims.height, dims.depth, preset)
+        handle = buildEmbeddingLutBedModel(reg, node.id, node, initTokens, dims.width, dims.height, dims.depth, preset)
       } else if (kind === 'image_input' || kind === 'patch_embed') {
-        handle = buildVisionImagePatchifyModel(reg, node.id, node, displayVisionGrid, dims.width, dims.height, dims.depth, kind === 'patch_embed')
+        handle = buildVisionImagePatchifyModel(reg, node.id, node, initVisionGrid, dims.width, dims.height, dims.depth, kind === 'patch_embed')
       } else if (kind === 'vision_cls_reg') {
         handle = buildClsRegisterCrystalModel(
           reg,
@@ -638,8 +684,8 @@ export function Scene3DCanvas({
         const headDim = resolveAttentionHeadDim(spec, stream === 'vision')
         const defaultStreamLabels =
           stream === 'vision'
-            ? Array.from({ length: Math.min(10, displayVisionGrid.numPatches) }, (_, idx) => `p${idx}`)
-            : displayTokens.map(t => t.text)
+            ? Array.from({ length: Math.min(10, initVisionGrid.numPatches) }, (_, idx) => `p${idx}`)
+            : initTokens.map(t => t.text)
         handle = buildSoftmaxTerrainModel(
           reg,
           node.id,
@@ -702,7 +748,7 @@ export function Scene3DCanvas({
       }
 
       if (preset >= 3) {
-        const axisLabels = resolveCalliperAxisLabels(node, spec, displayTokens, displayVisionGrid)
+        const axisLabels = resolveCalliperAxisLabels(node, spec, initTokens, initVisionGrid)
         const accentHex = ROLE_PALETTES[classifyExtendedRole(node)].highlight
         const callipers = buildDimensionCallipersGroup(reg, dims, axisLabels, accentHex)
         handle.group.add(callipers)
@@ -983,6 +1029,15 @@ export function Scene3DCanvas({
       const { activeStage: curStage } = animStateRef.current
       const stageMatch = curStage && curStage.targetNodeIds.includes(hitNode.id)
       const role = classifyExtendedRole(hitNode)
+      const tooltipW = 284
+      const tooltipH = cellProvenance ? 215 : 170
+      const cursorX = e.clientX - bounds.left
+      const cursorY = e.clientY - bounds.top
+      const rawX = cursorX + 16 + tooltipW > bounds.width - 12 ? cursorX - tooltipW - 14 : cursorX + 16
+      const rawY = cursorY + 16 + tooltipH > bounds.height - 12 ? cursorY - tooltipH - 14 : cursorY + 16
+      const clampedX = Math.max(12, Math.min(Math.max(12, bounds.width - tooltipW - 12), rawX))
+      const clampedY = Math.max(12, Math.min(Math.max(12, bounds.height - tooltipH - 12), rawY))
+
       setTooltip({
         nodeId: hitNode.id,
         label: hitNode.label,
@@ -992,8 +1047,8 @@ export function Scene3DCanvas({
         params: hitNode.params ? fmtParams(hitNode.params) : null,
         formula: stageMatch ? curStage.formula : (hitNode.description ?? null),
         cellProvenance,
-        x: Math.min(bounds.width - 296, Math.max(12, e.clientX - bounds.left + 16)),
-        y: Math.min(bounds.height - 190, Math.max(12, e.clientY - bounds.top + 16)),
+        x: clampedX,
+        y: clampedY,
       })
     }
 
@@ -1113,12 +1168,12 @@ export function Scene3DCanvas({
         }
       }
 
-      // Smoothly lerp camera when followCamera is enabled and user isn't overriding
+      // Smoothly lerp camera when followCamera is enabled or forceLerp (Reset) is active
       const camState = cameraRefs.current
       if (
-        camFollow &&
+        (camFollow || camState.forceLerp) &&
         !camState.isDragging &&
-        now > camState.userOverrideUntil &&
+        (camState.forceLerp || now > camState.userOverrideUntil) &&
         camState.lerpTargetLook &&
         camState.lerpTargetPos
       ) {
@@ -1127,6 +1182,7 @@ export function Scene3DCanvas({
         if (camera.position.distanceTo(camState.lerpTargetPos) < 0.25) {
           camState.lerpTargetPos = null
           camState.lerpTargetLook = null
+          camState.forceLerp = false
         }
       }
 
@@ -1138,6 +1194,17 @@ export function Scene3DCanvas({
         const w = renderer.domElement.clientWidth
         const h = renderer.domElement.clientHeight
         const placedRects: Array<{ x1: number; y1: number; x2: number; y2: number }> = []
+        if (stageHudRef.current) {
+          const hudEl = stageHudRef.current
+          if (hudEl.offsetWidth > 0 && hudEl.offsetHeight > 0) {
+            placedRects.push({
+              x1: hudEl.offsetLeft - 8,
+              y1: hudEl.offsetTop - 8,
+              x2: hudEl.offsetLeft + hudEl.offsetWidth + 8,
+              y2: hudEl.offsetTop + hudEl.offsetHeight + 8,
+            })
+          }
+        }
         const prioritized = floatingLabels
           .slice()
           .sort((a, b) => {
@@ -1187,13 +1254,23 @@ export function Scene3DCanvas({
       }
     }
 
+    onRegisterCapturePngRef.current?.(() => {
+      renderer.render(scene, camera)
+      return new Promise<Blob | null>(resolve => {
+        renderer.domElement.toBlob(blob => resolve(blob), 'image/png')
+      })
+    })
+
     rafId = requestAnimationFrame(animate)
 
     return () => {
+      onRegisterCapturePngRef.current?.(null)
       cancelAnimationFrame(rafId)
       resizeObserver.disconnect()
       controls.removeEventListener('start', onControlStart)
       controls.removeEventListener('end', onControlEnd)
+      renderer.domElement.removeEventListener('webglcontextlost', onContextLost)
+      renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored)
       renderer.domElement.removeEventListener('pointerdown', onPointerDown)
       renderer.domElement.removeEventListener('pointermove', onPointerMove)
       renderer.domElement.removeEventListener('pointerleave', onPointerLeave)
@@ -1208,7 +1285,7 @@ export function Scene3DCanvas({
       cameraRefs.current.controls = null
       handlesRef.current = []
     }
-  }, [layout, spec, preset, selectedLayer, selectedVisionLayer, displayTokens, displayVisionGrid])
+  }, [layout, spec, preset, selectedLayer, selectedVisionLayer])
 
   if (webglUnavailable) {
     return (
@@ -1244,7 +1321,7 @@ export function Scene3DCanvas({
         position: 'relative',
         width: '100%',
         height: '100%',
-        minHeight: 420,
+        minHeight: 320,
         overflow: 'hidden',
         background: '#080d18',
       }}
@@ -1267,6 +1344,7 @@ export function Scene3DCanvas({
       {/* Active Flow Stage Telemetry HUD */}
       {activeStage && (
         <div
+          ref={stageHudRef}
           className="scene3d-stage-hud"
           style={{
             position: 'absolute',
@@ -1321,6 +1399,32 @@ export function Scene3DCanvas({
           >
             Shape: {activeStage.tensorShape}
           </div>
+        </div>
+      )}
+
+      {/* WebGL Context Loss Recovery Overlay */}
+      {contextLost && (
+        <div
+          className="scene3d-context-lost"
+          role="alert"
+          style={{
+            position: 'absolute',
+            inset: 0,
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 24,
+            background: 'rgba(8, 13, 24, 0.92)',
+            color: '#e2e8f0',
+            textAlign: 'center',
+            zIndex: 40,
+          }}
+        >
+          <strong style={{ fontSize: 15, marginBottom: 6 }}>WebGL Context Interrupted</strong>
+          <span style={{ fontSize: 12.5, color: '#94a3b8', maxWidth: 420 }}>
+            The GPU context was temporarily lost. Waiting for automatic restoration, or switch to 2D view.
+          </span>
         </div>
       )}
 

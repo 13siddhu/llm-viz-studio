@@ -5,6 +5,8 @@ import { computeDiagramLayout } from './layout'
 import type { DetailPreset, WorkspaceState } from './types'
 import {
   tokenizePrompt,
+  tokenizeEffectivePrompt,
+  resolveEffectivePrompt,
   buildVisionPatches,
   buildFlowTimeline,
   DEFAULT_FLOW_PROMPT,
@@ -664,6 +666,43 @@ describe('Interactive Token & Vision Flow Simulation Engine', () => {
       const visSm = qStages.find(s => s.id === 'vision_attn_scores_softmax')!
       expect(visSm.formula).toContain('+ M_win')
       expect(visSm.subtitle).toContain('W=112px')
+    })
+
+    it('supports native imagePreset (using spec.vision.image_size or 448 fallback) and consistent cleared-prompt simulation', () => {
+      const dinoNative = buildVisionPatches(dinov2RegSpec, 'native')
+      expect(dinoNative.imageWidth).toBe(518)
+      expect(dinoNative.imageHeight).toBe(518)
+      expect(dinoNative.numPatches).toBe(1369)
+
+      const gemmaNative = buildVisionPatches(gemma3VlmSpec, 'native')
+      expect(gemmaNative.imageWidth).toBe(896)
+      expect(gemmaNative.mergedTokens).toBe(256)
+
+      const qwenNative = buildVisionPatches(qwen25VlSpec, 'native')
+      expect(qwenNative.imageWidth).toBe(448)
+      expect(qwenNative.imageHeight).toBe(448)
+      expect(qwenNative.numPatches).toBe(1024)
+      expect(qwenNative.mergedTokens).toBe(256)
+
+      expect(resolveEffectivePrompt('')).toBe(DEFAULT_FLOW_PROMPT)
+      expect(resolveEffectivePrompt('   ')).toBe(DEFAULT_FLOW_PROMPT)
+      expect(tokenizeEffectivePrompt('', qwen3Spec)).toEqual(tokenizePrompt(DEFAULT_FLOW_PROMPT, qwen3Spec))
+
+      const tree = buildSemanticTree(qwen3Spec, [], 0, 0)
+      const layout = computeDiagramLayout(tree, qwen3Spec, makeState(1, 0, 0))
+      const clearedStages = buildFlowTimeline(qwen3Spec, tree, layout, {
+        prompt: '   ',
+        preset: 1,
+        selectedLayer: 0,
+        selectedVisionLayer: 0,
+      })
+      const defaultStages = buildFlowTimeline(qwen3Spec, tree, layout, {
+        prompt: DEFAULT_FLOW_PROMPT,
+        preset: 1,
+        selectedLayer: 0,
+        selectedVisionLayer: 0,
+      })
+      expect(clearedStages).toEqual(defaultStages)
     })
   })
 })

@@ -1890,8 +1890,77 @@ code {
 }
 
 .flow-sim-prompt-input:focus {
-  outline: none;
   border-color: #0e7490;
+  outline: 2px solid #0e7490;
+  outline-offset: 1px;
+}
+
+.toolbar-btn:focus-visible,
+.slider-pill-btn:focus-visible,
+.stage-pill-btn:focus-visible,
+.flow-sim-chip:focus-visible,
+.flow-sim-speed-btn:focus-visible,
+.flow-sim-patch-select:focus-visible,
+.component-search-input:focus-visible,
+.layer-picker select:focus-visible,
+.btn-back-home:focus-visible,
+.btn-exit-focus:focus-visible,
+.btn-focus-section:focus-visible,
+.btn-inline-toggle:focus-visible,
+.tour-phase-chip:focus-visible,
+.flow-sim-collapse-btn:focus-visible {
+  outline: 2px solid #0e7490;
+  outline-offset: 2px;
+}
+
+.flow-sim-collapse-btn {
+  display: none;
+}
+
+@media (max-width: 768px) {
+  .app-shell.is-viewer {
+    height: auto;
+    min-height: 100vh;
+    min-height: 100dvh;
+    overflow-y: auto;
+  }
+
+  .viewer-layout,
+  .viewer-content,
+  .interactive-diagram-workspace,
+  .diagram-canvas-row {
+    overflow: visible;
+    height: auto;
+  }
+
+  .interactive-stage.is-spatial {
+    min-height: 360px;
+    height: 60dvh;
+  }
+
+  .flow-sim-bar {
+    padding: 6px 10px;
+    gap: 6px;
+  }
+
+  .flow-sim-collapse-btn {
+    display: inline-flex;
+  }
+
+  .flow-sim-bar.is-collapsed .flow-sim-collapsible {
+    display: none;
+  }
+
+  .contextual-inspector-panel {
+    height: auto;
+    max-height: 360px;
+  }
+}
+
+@media (max-width: 600px) {
+  .scene3d-stage-hud {
+    display: none !important;
+  }
 }
 
 .flow-sim-patch-select {

@@ -18,7 +18,7 @@ import {
   DEFAULT_FLOW_PROMPT,
   buildFlowTimeline,
   buildVisionPatches,
-  tokenizePrompt,
+  tokenizeEffectivePrompt,
   type ImagePreset,
 } from '../../engine/semantic/flowSimulation'
 import type {
@@ -240,12 +240,17 @@ export default function DiagramView({ model }: { model: string }) {
 
   // 3D WebGL Flow Simulation State
   const [flowPrompt, setFlowPrompt] = useState(DEFAULT_FLOW_PROMPT)
-  const [imagePreset, setImagePreset] = useState<ImagePreset>('224')
+  const [imagePreset, setImagePreset] = useState<ImagePreset>('native')
   const [activeStageIndex, setActiveStageIndex] = useState(0)
   const [isFlowPlaying, setIsFlowPlaying] = useState(false)
   const [followCamera, setFollowCamera] = useState(true)
   const [playbackSpeed, setPlaybackSpeed] = useState<0.5 | 1 | 2>(1)
   const [reset3dTrigger, setReset3dTrigger] = useState(0)
+  const [flowBarCollapsed, setFlowBarCollapsed] = useState(false)
+  const capture3dPngRef = useRef<(() => Promise<Blob | null>) | null>(null)
+  const handleRegisterCapturePng = useCallback((fn: (() => Promise<Blob | null>) | null) => {
+    capture3dPngRef.current = fn
+  }, [])
 
   const [scale, setScale] = useState(1)
   const [tx, setTx] = useState(0)
@@ -488,7 +493,7 @@ export default function DiagramView({ model }: { model: string }) {
   // 3D Interactive Token & Vision Flow Simulation
   const flowTokens = useMemo(() => {
     if (!spec || spec.modality === 'vision') return []
-    return tokenizePrompt(flowPrompt, spec)
+    return tokenizeEffectivePrompt(flowPrompt, spec)
   }, [spec, flowPrompt])
 
   const visionGrid = useMemo(() => {
@@ -888,22 +893,43 @@ export default function DiagramView({ model }: { model: string }) {
   const handleExportWorkspace = async (format: 'svg' | 'png') => {
     setShowExportMenu(false)
     if (!layout || !spec) return
-    const exportSvg = renderSemanticDiagram(layout, spec, workspaceState, {
-      interactive: false,
-      camera: spatial ? DEFAULT_CAMERA : undefined,
-    })
     const safeName = model.replace('/', '_')
     const suffix = spatial ? 'workspace-3d' : 'workspace'
-    if (format === 'svg') {
-      triggerDownload(exportSvg, `${safeName}-${suffix}.svg`)
-    } else {
-      try {
-        const blob = await svgToPngBlob(exportSvg, 2)
-        triggerDownload(blob, `${safeName}-${suffix}.png`)
-      } catch {
-        setShareToast({ message: 'PNG export failed on this browser — try SVG vector export.', isError: true })
-        setTimeout(() => setShareToast(null), 3000)
+    try {
+      if (format === 'svg') {
+        const exportSvg = renderSemanticDiagram(layout, spec, workspaceState, {
+          interactive: false,
+          camera: spatial ? DEFAULT_CAMERA : undefined,
+        })
+        triggerDownload(exportSvg, `${safeName}-${suffix}.svg`)
+        return
       }
+      if (spatial && capture3dPngRef.current) {
+        const liveBlob = await capture3dPngRef.current()
+        if (liveBlob) {
+          triggerDownload(liveBlob, `${safeName}-${suffix}.png`)
+          return
+        }
+      }
+      const exportSvg = renderSemanticDiagram(layout, spec, workspaceState, {
+        interactive: false,
+        camera: spatial ? DEFAULT_CAMERA : undefined,
+      })
+      const blob = await svgToPngBlob(exportSvg, 2)
+      triggerDownload(blob, `${safeName}-${suffix}.png`)
+    } catch {
+      setShareToast({ message: 'Export failed on this browser — try SVG vector export.', isError: true })
+      setTimeout(() => setShareToast(null), 3000)
+    }
+  }
+
+  const handlePresetDownload = async (mode: 'preset1' | 'preset2' | 'preset3', format: 'svg' | 'png') => {
+    setShowExportMenu(false)
+    try {
+      await downloadArchitectureDiagram(model, mode, format, workspaceState)
+    } catch {
+      setShareToast({ message: 'Export failed — please retry or use SVG export.', isError: true })
+      setTimeout(() => setShareToast(null), 3000)
     }
   }
 
@@ -1397,10 +1423,7 @@ export default function DiagramView({ model }: { model: string }) {
                 <button
                   type="button"
                   role="menuitem"
-                  onClick={() => {
-                    downloadArchitectureDiagram(model, 'preset1', 'svg', workspaceState)
-                    setShowExportMenu(false)
-                  }}
+                  onClick={() => handlePresetDownload('preset1', 'svg')}
                 >
                   <b>Preset 1 · Overview</b>
                   <small>2D SVG vector</small>
@@ -1408,10 +1431,7 @@ export default function DiagramView({ model }: { model: string }) {
                 <button
                   type="button"
                   role="menuitem"
-                  onClick={() => {
-                    downloadArchitectureDiagram(model, 'preset1', 'png', workspaceState)
-                    setShowExportMenu(false)
-                  }}
+                  onClick={() => handlePresetDownload('preset1', 'png')}
                 >
                   <b>Preset 1 · Overview</b>
                   <small>2D PNG (High-res)</small>
@@ -1420,10 +1440,7 @@ export default function DiagramView({ model }: { model: string }) {
                 <button
                   type="button"
                   role="menuitem"
-                  onClick={() => {
-                    downloadArchitectureDiagram(model, 'preset2', 'svg', workspaceState)
-                    setShowExportMenu(false)
-                  }}
+                  onClick={() => handlePresetDownload('preset2', 'svg')}
                 >
                   <b>Preset 2 · Modules</b>
                   <small>2D SVG vector</small>
@@ -1431,10 +1448,7 @@ export default function DiagramView({ model }: { model: string }) {
                 <button
                   type="button"
                   role="menuitem"
-                  onClick={() => {
-                    downloadArchitectureDiagram(model, 'preset2', 'png', workspaceState)
-                    setShowExportMenu(false)
-                  }}
+                  onClick={() => handlePresetDownload('preset2', 'png')}
                 >
                   <b>Preset 2 · Modules</b>
                   <small>2D PNG (High-res)</small>
@@ -1443,10 +1457,7 @@ export default function DiagramView({ model }: { model: string }) {
                 <button
                   type="button"
                   role="menuitem"
-                  onClick={() => {
-                    downloadArchitectureDiagram(model, 'preset3', 'svg', workspaceState)
-                    setShowExportMenu(false)
-                  }}
+                  onClick={() => handlePresetDownload('preset3', 'svg')}
                 >
                   <b>Preset 3 · Deep Detail</b>
                   <small>2D SVG vector</small>
@@ -1454,10 +1465,7 @@ export default function DiagramView({ model }: { model: string }) {
                 <button
                   type="button"
                   role="menuitem"
-                  onClick={() => {
-                    downloadArchitectureDiagram(model, 'preset3', 'png', workspaceState)
-                    setShowExportMenu(false)
-                  }}
+                  onClick={() => handlePresetDownload('preset3', 'png')}
                 >
                   <b>Preset 3 · Deep Detail</b>
                   <small>2D PNG (High-res)</small>
@@ -1501,7 +1509,7 @@ export default function DiagramView({ model }: { model: string }) {
       {spatial && layout && spec && flowTimeline.length > 0 && (() => {
         const currentStage = flowTimeline[Math.max(0, Math.min(flowTimeline.length - 1, activeStageIndex))]
         return (
-          <section className="flow-sim-bar" aria-label="3D Flow Simulation Controls">
+          <section className={`flow-sim-bar${flowBarCollapsed ? ' is-collapsed' : ''}`} aria-label="3D Flow Simulation Controls">
             <div className="flow-sim-top-row">
               {spec.modality !== 'vision' && (
                 <div className="flow-sim-prompt-wrap">
@@ -1518,6 +1526,23 @@ export default function DiagramView({ model }: { model: string }) {
                 </div>
               )}
 
+              <button
+                type="button"
+                className="toolbar-btn flow-sim-collapse-btn"
+                aria-expanded={!flowBarCollapsed}
+                onClick={() => setFlowBarCollapsed(c => !c)}
+              >
+                {flowBarCollapsed ? (
+                  <>
+                    Controls <ChevronDownIcon size={12} />
+                  </>
+                ) : (
+                  <>
+                    Hide Controls <ChevronUpIcon size={12} />
+                  </>
+                )}
+              </button>
+
               {spec.modality !== 'llm' && (
                 <div className="layer-picker">
                   <label htmlFor="flow-sim-image-preset">Image:</label>
@@ -1528,6 +1553,7 @@ export default function DiagramView({ model }: { model: string }) {
                     value={imagePreset}
                     onChange={e => setImagePreset(e.target.value as ImagePreset)}
                   >
+                    <option value="native">Native</option>
                     <option value="224">224×224</option>
                     <option value="384">384×384</option>
                     <option value="dynamic">Dynamic</option>
@@ -1590,7 +1616,7 @@ export default function DiagramView({ model }: { model: string }) {
                 </button>
               </div>
 
-              <div className="flow-sim-speed-group" role="group" aria-label="Playback speed">
+              <div className="flow-sim-speed-group flow-sim-collapsible" role="group" aria-label="Playback speed">
                 {([0.5, 1, 2] as const).map(spd => (
                   <button
                     key={spd}
@@ -1605,7 +1631,7 @@ export default function DiagramView({ model }: { model: string }) {
 
               <button
                 type="button"
-                className={`toolbar-btn ${followCamera ? 'is-active' : ''}`}
+                className={`toolbar-btn flow-sim-collapsible ${followCamera ? 'is-active' : ''}`}
                 aria-pressed={followCamera}
                 onClick={() => setFollowCamera(f => !f)}
                 title="Smoothly follow active stage with camera"
@@ -1614,7 +1640,30 @@ export default function DiagramView({ model }: { model: string }) {
               </button>
             </div>
 
-            <div className="flow-sim-scrubber" role="tablist" aria-label="Forward pass stages">
+            <div
+              className="flow-sim-scrubber flow-sim-collapsible"
+              role="tablist"
+              aria-label="Forward pass stages"
+              onKeyDown={e => {
+                if (e.key === 'ArrowRight') {
+                  e.preventDefault()
+                  setIsFlowPlaying(false)
+                  selectFlowStage(activeStageIndex + 1)
+                } else if (e.key === 'ArrowLeft') {
+                  e.preventDefault()
+                  setIsFlowPlaying(false)
+                  selectFlowStage(activeStageIndex - 1)
+                } else if (e.key === 'Home') {
+                  e.preventDefault()
+                  setIsFlowPlaying(false)
+                  selectFlowStage(0)
+                } else if (e.key === 'End') {
+                  e.preventDefault()
+                  setIsFlowPlaying(false)
+                  selectFlowStage(flowTimeline.length - 1)
+                }
+              }}
+            >
               {flowTimeline.map((st, idx) => (
                 <button
                   key={st.id}
@@ -1683,7 +1732,26 @@ export default function DiagramView({ model }: { model: string }) {
             skipClick.current = false
           }}
           onKeyDown={e => {
-            if (spatial) return
+            const tag = (e.target as HTMLElement)?.tagName
+            if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+            if (spatial) {
+              if (e.key === ' ') {
+                e.preventDefault()
+                setIsFlowPlaying(p => !p)
+              } else if (e.key === '[' || e.key === 'ArrowLeft') {
+                e.preventDefault()
+                setIsFlowPlaying(false)
+                selectFlowStage(activeStageIndex - 1)
+              } else if (e.key === ']' || e.key === 'ArrowRight') {
+                e.preventDefault()
+                setIsFlowPlaying(false)
+                selectFlowStage(activeStageIndex + 1)
+              } else if (e.key === 'r' || e.key === 'R') {
+                e.preventDefault()
+                setReset3dTrigger(n => n + 1)
+              }
+              return
+            }
             if ((e.key === 'Enter' || e.key === ' ') && (e.target as Element).hasAttribute('data-node-id')) {
               e.preventDefault()
               keyboardNode.current = (e.target as SVGElement).dataset.nodeId ?? null
@@ -1720,6 +1788,7 @@ export default function DiagramView({ model }: { model: string }) {
                   followCamera={followCamera}
                   playbackSpeed={playbackSpeed}
                   resetTrigger={reset3dTrigger}
+                  onRegisterCapturePng={handleRegisterCapturePng}
                 />
               </Suspense>
             </div>
@@ -2030,88 +2099,112 @@ export default function DiagramView({ model }: { model: string }) {
                         )}
                       </td>
                     </tr>
-                    <tr>
-                      <th>Total Parameters</th>
-                      <td className="col-model-a">{fmtParams(spec.total_params)}</td>
-                      <td className="col-model-b">
-                        {fmtParams(compareSpec.total_params)}
-                        {spec.total_params !== compareSpec.total_params && (
-                          <span className="compare-diff-badge">Diff</span>
-                        )}
-                      </td>
-                    </tr>
-                    {compareHasVisionOrVlm && (
-                      <>
-                        <tr>
-                          <th>Vision Hidden</th>
-                          <td className="col-model-a">{spec.vision ? fmtNum(spec.vision.hidden_size) : '—'}</td>
-                          <td className="col-model-b">
-                            {compareSpec.vision ? fmtNum(compareSpec.vision.hidden_size) : '—'}
-                            {spec.vision?.hidden_size !== compareSpec.vision?.hidden_size && (
-                              <span className="compare-diff-badge">Diff</span>
-                            )}
-                          </td>
-                        </tr>
-                        <tr>
-                          <th>Patch Size</th>
-                          <td className="col-model-a">
-                            {spec.vision?.patch_size != null ? `${spec.vision.patch_size}px` : '—'}
-                          </td>
-                          <td className="col-model-b">
-                            {compareSpec.vision?.patch_size != null ? `${compareSpec.vision.patch_size}px` : '—'}
-                            {spec.vision?.patch_size !== compareSpec.vision?.patch_size && (
-                              <span className="compare-diff-badge">Diff</span>
-                            )}
-                          </td>
-                        </tr>
-                        <tr>
-                          <th>Vision Layers</th>
-                          <td className="col-model-a">{spec.vision ? fmtNum(spec.vision.num_layers) : '—'}</td>
-                          <td className="col-model-b">
-                            {compareSpec.vision ? fmtNum(compareSpec.vision.num_layers) : '—'}
-                            {spec.vision?.num_layers !== compareSpec.vision?.num_layers && (
-                              <span className="compare-diff-badge">Diff</span>
-                            )}
-                          </td>
-                        </tr>
-                        <tr>
-                          <th>Projector / Merge</th>
-                          <td className="col-model-a">
-                            {spec.projector && spec.projector.kind !== 'none'
-                              ? `${spec.projector.kind} (${spec.projector.spatial_merge_size}×${spec.projector.spatial_merge_size})`
-                              : '—'}
-                          </td>
-                          <td className="col-model-b">
-                            {compareSpec.projector && compareSpec.projector.kind !== 'none'
-                              ? `${compareSpec.projector.kind} (${compareSpec.projector.spatial_merge_size}×${compareSpec.projector.spatial_merge_size})`
-                              : '—'}
-                            {spec.projector?.kind !== compareSpec.projector?.kind && (
-                              <span className="compare-diff-badge">Diff</span>
-                            )}
-                          </td>
-                        </tr>
-                      </>
-                    )}
-                    <tr>
-                      <th>Layers</th>
-                      <td className="col-model-a">{fmtNum(spec.num_layers)}</td>
-                      <td className="col-model-b">
-                        {fmtNum(compareSpec.num_layers)}
-                        {spec.num_layers !== compareSpec.num_layers && (
-                          <span className="compare-diff-badge">Diff</span>
-                        )}
-                      </td>
-                    </tr>
-                    <tr>
-                      <th>Hidden Dimension</th>
-                      <td className="col-model-a">{fmtNum(spec.hidden_size)}</td>
-                      <td className="col-model-b">
-                        {fmtNum(compareSpec.hidden_size)}
-                        {spec.hidden_size !== compareSpec.hidden_size && (
-                          <span className="compare-diff-badge">Diff</span>
-                        )}
-                      </td>
-                    </tr>
+                    {(() => {
+                      const paramValA = spec.verified_params ?? spec.total_params
+                      const paramValB = compareSpec.verified_params ?? compareSpec.total_params
+                      const bothPureVision = spec.modality === 'vision' && compareSpec.modality === 'vision'
+                      const fmtCompareParams = (s: ArchSpec) => {
+                        const v = s.verified_params ?? s.total_params
+                        if (s.verified_params != null) {
+                          return s.param_source === 'partial'
+                            ? `~${fmtParams(s.total_params)} (${fmtParams(s.verified_params)} partial)`
+                            : `${fmtParams(s.verified_params)} (verified)`
+                        }
+                        return `~${fmtParams(v)} (est.)`
+                      }
+                      return (
+                        <>
+                          <tr>
+                            <th>Total Parameters</th>
+                            <td className="col-model-a">{fmtCompareParams(spec)}</td>
+                            <td className="col-model-b">
+                              {fmtCompareParams(compareSpec)}
+                              {paramValA !== paramValB && (
+                                <span className="compare-diff-badge">Diff</span>
+                              )}
+                            </td>
+                          </tr>
+                          {compareHasVisionOrVlm && (
+                            <>
+                              <tr>
+                                <th>Vision Hidden</th>
+                                <td className="col-model-a">{spec.vision ? fmtNum(spec.vision.hidden_size) : '—'}</td>
+                                <td className="col-model-b">
+                                  {compareSpec.vision ? fmtNum(compareSpec.vision.hidden_size) : '—'}
+                                  {spec.vision?.hidden_size !== compareSpec.vision?.hidden_size && (
+                                    <span className="compare-diff-badge">Diff</span>
+                                  )}
+                                </td>
+                              </tr>
+                              <tr>
+                                <th>Patch Size</th>
+                                <td className="col-model-a">
+                                  {spec.vision?.patch_size != null ? `${spec.vision.patch_size}px` : '—'}
+                                </td>
+                                <td className="col-model-b">
+                                  {compareSpec.vision?.patch_size != null ? `${compareSpec.vision.patch_size}px` : '—'}
+                                  {spec.vision?.patch_size !== compareSpec.vision?.patch_size && (
+                                    <span className="compare-diff-badge">Diff</span>
+                                  )}
+                                </td>
+                              </tr>
+                              <tr>
+                                <th>Vision Layers</th>
+                                <td className="col-model-a">{spec.vision ? fmtNum(spec.vision.num_layers) : '—'}</td>
+                                <td className="col-model-b">
+                                  {compareSpec.vision ? fmtNum(compareSpec.vision.num_layers) : '—'}
+                                  {spec.vision?.num_layers !== compareSpec.vision?.num_layers && (
+                                    <span className="compare-diff-badge">Diff</span>
+                                  )}
+                                </td>
+                              </tr>
+                              {!bothPureVision && (
+                                <tr>
+                                  <th>Projector / Merge</th>
+                                  <td className="col-model-a">
+                                    {spec.projector && spec.projector.kind !== 'none'
+                                      ? `${spec.projector.kind} (${spec.projector.spatial_merge_size}×${spec.projector.spatial_merge_size})`
+                                      : '—'}
+                                  </td>
+                                  <td className="col-model-b">
+                                    {compareSpec.projector && compareSpec.projector.kind !== 'none'
+                                      ? `${compareSpec.projector.kind} (${compareSpec.projector.spatial_merge_size}×${compareSpec.projector.spatial_merge_size})`
+                                      : '—'}
+                                    {spec.projector?.kind !== compareSpec.projector?.kind && (
+                                      <span className="compare-diff-badge">Diff</span>
+                                    )}
+                                  </td>
+                                </tr>
+                              )}
+                            </>
+                          )}
+                          {!bothPureVision && (
+                            <>
+                              <tr>
+                                <th>Layers</th>
+                                <td className="col-model-a">{fmtNum(spec.num_layers)}</td>
+                                <td className="col-model-b">
+                                  {fmtNum(compareSpec.num_layers)}
+                                  {spec.num_layers !== compareSpec.num_layers && (
+                                    <span className="compare-diff-badge">Diff</span>
+                                  )}
+                                </td>
+                              </tr>
+                              <tr>
+                                <th>Hidden Dimension</th>
+                                <td className="col-model-a">{fmtNum(spec.hidden_size)}</td>
+                                <td className="col-model-b">
+                                  {fmtNum(compareSpec.hidden_size)}
+                                  {spec.hidden_size !== compareSpec.hidden_size && (
+                                    <span className="compare-diff-badge">Diff</span>
+                                  )}
+                                </td>
+                              </tr>
+                            </>
+                          )}
+                        </>
+                      )
+                    })()}
                     <tr>
                       <th>Attention Kind</th>
                       <td className="col-model-a">{spec.attention?.kind || '—'}</td>
@@ -2172,38 +2265,42 @@ export default function DiagramView({ model }: { model: string }) {
                         )}
                       </td>
                     </tr>
-                    <tr>
-                      <th>KV Cache / Token</th>
-                      <td className="col-model-a">{formatBytes(spec.kv_cache_per_token_bytes)}</td>
-                      <td className="col-model-b">
-                        {formatBytes(compareSpec.kv_cache_per_token_bytes)}
-                        {spec.kv_cache_per_token_bytes !== compareSpec.kv_cache_per_token_bytes && (
-                          <span className="compare-diff-badge">Diff</span>
-                        )}
-                      </td>
-                    </tr>
-                    <tr>
-                      <th>Context Window</th>
-                      <td className="col-model-a">
-                        {spec.context_length ? `${fmtNum(spec.context_length)} tokens` : '—'}
-                      </td>
-                      <td className="col-model-b">
-                        {compareSpec.context_length ? `${fmtNum(compareSpec.context_length)} tokens` : '—'}
-                        {spec.context_length !== compareSpec.context_length && (
-                          <span className="compare-diff-badge">Diff</span>
-                        )}
-                      </td>
-                    </tr>
-                    <tr>
-                      <th>Vocab Size</th>
-                      <td className="col-model-a">{fmtNum(spec.vocab_size)}</td>
-                      <td className="col-model-b">
-                        {fmtNum(compareSpec.vocab_size)}
-                        {spec.vocab_size !== compareSpec.vocab_size && (
-                          <span className="compare-diff-badge">Diff</span>
-                        )}
-                      </td>
-                    </tr>
+                    {!(spec.modality === 'vision' && compareSpec.modality === 'vision') && (
+                      <>
+                        <tr>
+                          <th>KV Cache / Token</th>
+                          <td className="col-model-a">{formatBytes(spec.kv_cache_per_token_bytes)}</td>
+                          <td className="col-model-b">
+                            {formatBytes(compareSpec.kv_cache_per_token_bytes)}
+                            {spec.kv_cache_per_token_bytes !== compareSpec.kv_cache_per_token_bytes && (
+                              <span className="compare-diff-badge">Diff</span>
+                            )}
+                          </td>
+                        </tr>
+                        <tr>
+                          <th>Context Window</th>
+                          <td className="col-model-a">
+                            {spec.context_length ? `${fmtNum(spec.context_length)} tokens` : '—'}
+                          </td>
+                          <td className="col-model-b">
+                            {compareSpec.context_length ? `${fmtNum(compareSpec.context_length)} tokens` : '—'}
+                            {spec.context_length !== compareSpec.context_length && (
+                              <span className="compare-diff-badge">Diff</span>
+                            )}
+                          </td>
+                        </tr>
+                        <tr>
+                          <th>Vocab Size</th>
+                          <td className="col-model-a">{fmtNum(spec.vocab_size)}</td>
+                          <td className="col-model-b">
+                            {fmtNum(compareSpec.vocab_size)}
+                            {spec.vocab_size !== compareSpec.vocab_size && (
+                              <span className="compare-diff-badge">Diff</span>
+                            )}
+                          </td>
+                        </tr>
+                      </>
+                    )}
                   </tbody>
                 </table>
               ) : (

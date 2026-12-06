@@ -10,7 +10,7 @@ export interface FlowToken {
   role: FlowTokenRole
 }
 
-export type ImagePreset = '224' | '384' | 'dynamic'
+export type ImagePreset = 'native' | '224' | '384' | 'dynamic'
 
 export interface VisionPatchGrid {
   rows: number
@@ -190,6 +190,17 @@ export function tokenizePrompt(prompt: string, spec: ArchSpec): FlowToken[] {
   })
 }
 
+export function resolveEffectivePrompt(prompt: string): string {
+  return prompt.trim() ? prompt : DEFAULT_FLOW_PROMPT
+}
+
+/**
+ * Tokenize prompt with fallback to DEFAULT_FLOW_PROMPT when cleared/empty.
+ */
+export function tokenizeEffectivePrompt(prompt: string, spec: ArchSpec): FlowToken[] {
+  return tokenizePrompt(resolveEffectivePrompt(prompt), spec)
+}
+
 function resolveImageDims(
   vision: VisionSpec,
   spatialMergeSize: number,
@@ -208,7 +219,7 @@ function resolveImageDims(
     }
   }
 
-  // Dynamic resolution (e.g. Qwen2.5-VL / Pixtral): choose clean multiple of patchSize * spatialMergeSize
+  // Native fallback when image_size is null, or Dynamic resolution (e.g. Qwen2.5-VL / Pixtral)
   const unit = patchSize * Math.max(1, spatialMergeSize)
   const target = 448
   const snapped = Math.max(unit, Math.round(target / unit) * unit)
@@ -1699,7 +1710,7 @@ export function buildFlowTimeline(
   layout: DiagramLayout | null | undefined,
   options: FlowTimelineOptions
 ): FlowStage[] {
-  const prompt = options.prompt.trim() ? options.prompt : DEFAULT_FLOW_PROMPT
+  const prompt = resolveEffectivePrompt(options.prompt)
   const tokens = tokenizePrompt(prompt, spec)
   const L = Math.max(0, Math.min(Math.max(0, spec.num_layers - 1), options.selectedLayer || 0))
   const Lv = spec.vision

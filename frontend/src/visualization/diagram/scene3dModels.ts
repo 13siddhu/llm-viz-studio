@@ -164,6 +164,8 @@ export interface SceneModelAnimHandle {
   updateMoe?: (routing: MoeRoutingDisplay | undefined) => void
   updatePredictions?: (preds: PredictionDisplay[] | undefined) => void
   updateEmbedRows?: (tokens: TokenDisplayItem[]) => void
+  updateTokens?: (tokens: TokenDisplayItem[]) => void
+  updateVisionGrid?: (grid: VisionGridDisplay) => void
   setHoverCell?: (row: number, col: number) => void
   clearHoverCell?: () => void
 }
@@ -421,30 +423,19 @@ export function buildTokenStreamAndTokenizerModel(
   const interactiveMeshes: THREE.Object3D[] = []
   const highlightMaterials: THREE.MeshStandardMaterial[] = []
 
-  const shown = tokens.slice(0, 8)
-  const count = Math.max(1, shown.length)
-  const tileW = Math.min(width * 0.22, (width * 0.92) / count)
-  const tileH = Math.max(0.55, height * 0.42)
+  const maxSlots = 8
   const tileD = Math.max(0.7, depth * 0.36)
-  const spacing = tileW * 1.12
-  const startX = -((count - 1) * spacing) / 2
+  const tileH = Math.max(0.55, height * 0.42)
+  const baseTileW = Math.min(width * 0.22, (width * 0.92) / 5)
 
   const tileMeshes: THREE.Mesh[] = []
-  const tileGeo = reg.trackGeo(new THREE.BoxGeometry(tileW, tileH, tileD))
+  const tileGeo = reg.trackGeo(new THREE.BoxGeometry(baseTileW, tileH, tileD))
 
-  for (let i = 0; i < count; i++) {
-    const tok = shown[i] ?? { index: i, text: `t${i}`, tokenId: 100 + i * 37 }
-    const tex = createTextTileTexture(
-      reg,
-      tok.text.trim() || `<${tok.index}>`,
-      `#${tok.tokenId}`,
-      '#0f2942',
-      '#38bdf8',
-    )
+  for (let i = 0; i < maxSlots; i++) {
     const mat = reg.trackMat(
       new THREE.MeshStandardMaterial({
         color: '#ffffff',
-        map: tex,
+        map: null,
         emissive: '#0284c7',
         emissiveIntensity: 0.28,
         roughness: 0.35,
@@ -453,13 +444,45 @@ export function buildTokenStreamAndTokenizerModel(
     )
     highlightMaterials.push(mat)
     const mesh = new THREE.Mesh(tileGeo, mat)
-    mesh.position.set(startX + i * spacing, -height * 0.32, 0)
     attachInteractive(mesh, nodeId, node)
     group.add(mesh)
     interactiveMeshes.push(mesh)
     tileMeshes.push(mesh)
     addWireframeEdges(reg, mesh, tileGeo, '#7dd3fc', 0.6)
   }
+
+  const applyTokens = (nextTokens: TokenDisplayItem[]) => {
+    const shown = nextTokens.slice(0, maxSlots)
+    const count = Math.max(1, shown.length)
+    const tileW = Math.min(width * 0.22, (width * 0.92) / count)
+    const scaleX = tileW / baseTileW
+    const spacing = tileW * 1.12
+    const startX = -((count - 1) * spacing) / 2
+
+    tileMeshes.forEach((mesh, i) => {
+      const tok = shown[i]
+      if (!tok && !(i === 0 && shown.length === 0)) {
+        mesh.visible = false
+        return
+      }
+      const resolved = tok ?? { index: 0, text: 't0', tokenId: 100 }
+      mesh.visible = true
+      mesh.scale.set(scaleX, 1, 1)
+      mesh.position.set(startX + i * spacing, -height * 0.32, 0)
+      const mat = mesh.material as THREE.MeshStandardMaterial
+      const oldMap = mat.map
+      if (oldMap) oldMap.dispose()
+      mat.map = createTextTileTexture(
+        reg,
+        resolved.text.trim() || `<${resolved.index}>`,
+        `#${resolved.tokenId}`,
+        '#0f2942',
+        '#38bdf8',
+      )
+      mat.needsUpdate = true
+    })
+  }
+  applyTokens(tokens)
 
   // Tokenizer Prism Gate sitting just above the incoming token tiles
   const gateGeo = reg.trackGeo(new THREE.CylinderGeometry(width * 0.42, width * 0.48, height * 0.28, 6))
@@ -495,11 +518,13 @@ export function buildTokenStreamAndTokenizerModel(
     group,
     interactiveMeshes,
     highlightMaterials,
+    updateTokens: applyTokens,
     update: (elapsed, _speed, isActive) => {
       const span = Math.max(1.5, width * 0.42)
       scanBar.position.x = Math.sin(elapsed * 2.4) * span
       scanMat.emissiveIntensity = isActive ? 1.8 : 0.7
       tileMeshes.forEach((m, idx) => {
+        if (!m.visible) return
         const wave = Math.sin(elapsed * 3.5 - idx * 0.55)
         m.position.y = -height * 0.32 + (isActive ? Math.max(0, wave) * 0.24 : 0)
         const mat = m.material as THREE.MeshStandardMaterial
@@ -611,6 +636,7 @@ export function buildVisionImagePatchifyModel(
   const planeH = Math.max(height * 1.45, 3.6)
   const channels: Array<'r' | 'g' | 'b'> = ['r', 'g', 'b']
   const planeGeo = reg.trackGeo(new THREE.PlaneGeometry(planeW, planeH))
+  const planeMaterials: Array<{ ch: 'r' | 'g' | 'b'; mat: THREE.MeshStandardMaterial }> = []
 
   channels.forEach((ch, idx) => {
     const tex = createSyntheticRgbPlaneTexture(reg, ch, visionGrid.rows, visionGrid.cols)
@@ -626,6 +652,7 @@ export function buildVisionImagePatchifyModel(
       }),
     )
     highlightMaterials.push(mat)
+    planeMaterials.push({ ch, mat })
     const plane = new THREE.Mesh(planeGeo, mat)
     plane.position.set(0, 0, (idx - 1) * Math.max(0.32, depth * 0.14))
     attachInteractive(plane, nodeId, node)
@@ -634,12 +661,14 @@ export function buildVisionImagePatchifyModel(
   })
 
   // Animated glowing 3D Patch Kernel sweeping across spatial grid cells
-  const gridCols = Math.max(2, Math.min(12, visionGrid.cols))
-  const gridRows = Math.max(2, Math.min(12, visionGrid.rows))
-  const cellW = planeW / gridCols
-  const cellH = planeH / gridRows
+  let gridCols = Math.max(2, Math.min(12, visionGrid.cols))
+  let gridRows = Math.max(2, Math.min(12, visionGrid.rows))
+  const baseCellW = planeW / gridCols
+  const baseCellH = planeH / gridRows
+  let cellW = baseCellW
+  let cellH = baseCellH
   const kernelDepth = Math.max(1.0, depth * 0.55)
-  const kernelGeo = reg.trackGeo(new THREE.BoxGeometry(cellW * 1.06, cellH * 1.06, kernelDepth))
+  const kernelGeo = reg.trackGeo(new THREE.BoxGeometry(baseCellW * 1.06, baseCellH * 1.06, kernelDepth))
   const kernelMat = reg.trackMat(
     new THREE.MeshStandardMaterial({
       color: '#c084fc',
@@ -656,7 +685,7 @@ export function buildVisionImagePatchifyModel(
   // Extruded patch output tiles emerging above/in front when patch_embed is rendered
   const extrudedPatches: THREE.Mesh[] = []
   if (isPatchEmbed) {
-    const tileGeo = reg.trackGeo(new THREE.BoxGeometry(cellW * 0.76, cellH * 0.76, 0.42))
+    const tileGeo = reg.trackGeo(new THREE.BoxGeometry(baseCellW * 0.76, baseCellH * 0.76, 0.42))
     for (let i = 0; i < 6; i++) {
       const pMat = reg.trackMat(
         new THREE.MeshStandardMaterial({
@@ -675,12 +704,30 @@ export function buildVisionImagePatchifyModel(
     }
   }
 
+  const applyVisionGrid = (nextGrid: VisionGridDisplay) => {
+    const nextCols = Math.max(2, Math.min(12, nextGrid.cols))
+    const nextRows = Math.max(2, Math.min(12, nextGrid.rows))
+    if (nextCols === gridCols && nextRows === gridRows) return
+    gridCols = nextCols
+    gridRows = nextRows
+    cellW = planeW / gridCols
+    cellH = planeH / gridRows
+    kernelMesh.scale.set(cellW / baseCellW, cellH / baseCellH, 1)
+    for (const { ch, mat } of planeMaterials) {
+      const oldMap = mat.map
+      if (oldMap) oldMap.dispose()
+      mat.map = createSyntheticRgbPlaneTexture(reg, ch, nextGrid.rows, nextGrid.cols)
+      mat.needsUpdate = true
+    }
+  }
+
   return {
     nodeId,
     kind: isPatchEmbed ? 'patch_embed' : 'image_input',
     group,
     interactiveMeshes,
     highlightMaterials,
+    updateVisionGrid: applyVisionGrid,
     update: (elapsed, speed, isActive) => {
       const totalCells = gridRows * gridCols
       const cellFloat = (elapsed * 2.2 * Math.max(0.4, speed)) % totalCells
