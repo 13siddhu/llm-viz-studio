@@ -770,4 +770,81 @@ describe('Multimodal VLMs (Gemma 3, Qwen2.5-VL, Llama-3.2-Vision) across Presets
     expect(crossFocusSvg).toContain('Cross-Attention Softmax (Full Vision)')
     expect(crossFocusSvg).toContain('tanh(cross_attn_attn_gate)')
   })
+
+  it('renders Mistral3 pixtral_patch_merger norm, merging_layer, linear_1, and linear_2 without overlap', () => {
+    const spec = parseConfig({
+      architectures: ['Mistral3ForConditionalGeneration'],
+      model_type: 'mistral3',
+      spatial_merge_size: 2,
+      vision_config: {
+        model_type: 'pixtral',
+        hidden_size: 1024,
+        num_hidden_layers: 24,
+        num_attention_heads: 16,
+        image_size: 1540,
+        patch_size: 14,
+      },
+      text_config: {
+        model_type: 'mistral',
+        hidden_size: 5120,
+        num_hidden_layers: 40,
+        num_attention_heads: 32,
+        num_key_value_heads: 8,
+        intermediate_size: 14336,
+        vocab_size: 131072,
+      },
+    }, 'mistralai/Mistral-Small-3.1-24B-Instruct-2503')
+
+    const tensors = [
+      makeRawTensor('multi_modal_projector.norm.weight', [1024]),
+      makeRawTensor('multi_modal_projector.patch_merger.merging_layer.weight', [1024, 4096]),
+      makeRawTensor('multi_modal_projector.linear_1.weight', [5120, 1024]),
+      makeRawTensor('multi_modal_projector.linear_2.weight', [5120, 5120]),
+    ]
+    const tree = buildSemanticTree(spec, tensors, 0, 0)
+    const proj = findNode(tree, 'vision_projector')!
+    const childIds = (proj.children ?? []).map(c => c.id)
+    expect(childIds).toEqual([
+      'proj_norm',
+      'proj_spatial_merge',
+      'proj_linear',
+      'proj_fc1',
+      'proj_act',
+      'proj_fc2',
+    ])
+    expect(findNode(proj, 'proj_norm')!.verified_params).toBe(1024)
+    expect(findNode(proj, 'proj_linear')!.verified_params).toBe(1024 * 4096)
+    expect(findNode(proj, 'proj_fc1')!.verified_params).toBe(5120 * 1024)
+    expect(findNode(proj, 'proj_fc2')!.verified_params).toBe(5120 * 5120)
+
+    const layout = computeDiagramLayout(tree, spec, baseState({ preset: 3, activeStage: 'projector' }))
+    const svg = renderSemanticDiagram(layout, spec, baseState({ preset: 3, activeStage: 'projector' }))
+    expect(svg).toContain('Projector RMSNorm')
+    expect(svg).toContain('Projector Linear 1')
+    expect(svg).toContain('Projector Linear 2')
+    if (layout.magnifiedInsets) assertNoInsetOverlap(layout.magnifiedInsets)
+  })
+
+  it('distinguishes Gemma 3 global vs sliding layers when sliding_window_pattern is specified', () => {
+    const gemmaTextSpec = parseConfig({
+      architectures: ['Gemma3ForCausalLM'],
+      model_type: 'gemma3_text',
+      hidden_size: 2560,
+      num_hidden_layers: 12,
+      num_attention_heads: 8,
+      num_key_value_heads: 4,
+      head_dim: 256,
+      intermediate_size: 10240,
+      vocab_size: 262208,
+      sliding_window: 1024,
+      sliding_window_pattern: 6,
+    }, 'google/gemma-3-4b-pt-text')
+
+    const slidingTree = buildSemanticTree(gemmaTextSpec, [], 0, 0)
+    const globalTree = buildSemanticTree(gemmaTextSpec, [], 5, 0)
+    expect(findNode(slidingTree, 'layer_0_attention')!.sublabel).toContain('Sliding 1024')
+    expect(findNode(slidingTree, 'layer_0_softmax')!.label).toContain('Sliding Window Causal')
+    expect(findNode(globalTree, 'layer_5_attention')!.sublabel).toContain('Full Global')
+    expect(findNode(globalTree, 'layer_5_softmax')!.label).toBe('Causal Mask + Softmax')
+  })
 })

@@ -155,7 +155,7 @@ function visionInnerRules(prefix: string, stage: 'local' | 'global'): PatternRul
       visionStage: stage,
     },
     {
-      re: new RegExp(`^${prefix}(?:mlp\\.fc1|intermediate\\.dense|mlp\\.weights_in)\\.(?:weight|bias)$`),
+      re: new RegExp(`^${prefix}(?:mlp\\.(?:fc1|linear_fc1)|intermediate\\.dense|mlp\\.weights_in)\\.(?:weight|bias)$`),
       component: 'vision',
       module: 'vision_fc1',
       category: 'vision_mlp',
@@ -163,7 +163,7 @@ function visionInnerRules(prefix: string, stage: 'local' | 'global'): PatternRul
       visionStage: stage,
     },
     {
-      re: new RegExp(`^${prefix}(?:mlp\\.fc2|output\\.dense|mlp\\.weights_out)\\.(?:weight|bias)$`),
+      re: new RegExp(`^${prefix}(?:mlp\\.(?:fc2|linear_fc2)|output\\.dense|mlp\\.weights_out)\\.(?:weight|bias)$`),
       component: 'vision',
       module: 'vision_fc2',
       category: 'vision_mlp',
@@ -215,6 +215,13 @@ const RULES: PatternRule[] = [
   },
   {
     re: /^(?:model\.)?(?:vision_tower\.(?:vision_model\.)?|vision_model\.|vit\.|dinov2\.)?(?:embeddings\.)?(?:position_embedding(?:\.weight)?|position_embeddings|gated_positional_embedding\.(?:embedding|gate)|pre_tile_positional_embedding\.(?:embedding|gate)|post_tile_positional_embedding\.(?:embedding|gate))$/,
+    component: 'vision',
+    module: 'vision_pos_embed',
+    category: 'vision_embed',
+    submodule: 'Vision Positional Embedding',
+  },
+  {
+    re: /^(?:model\.)?visual\.pos_embed\.weight$/,
     component: 'vision',
     module: 'vision_pos_embed',
     category: 'vision_embed',
@@ -290,6 +297,13 @@ const RULES: PatternRule[] = [
     submodule: 'Projector Soft Emb Norm',
   },
   {
+    re: /^(?:model\.)?multi_modal_projector\.norm\.(?:weight|bias)$/,
+    component: 'projector',
+    module: 'projector_norm',
+    category: 'projector',
+    submodule: 'Projector Norm',
+  },
+  {
     re: /^(?:model\.)?multi_modal_projector\.patch_merger\.(?:merging_layer\.(?:weight|bias)|norm\.weight)$/,
     component: 'projector',
     module: 'projector_merger',
@@ -304,14 +318,14 @@ const RULES: PatternRule[] = [
     submodule: 'Spatial Merger Norm',
   },
   {
-    re: /^(?:model\.)?visual\.merger\.mlp\.0\.(?:weight|bias)$/,
+    re: /^(?:model\.)?visual\.merger\.(?:mlp\.0|linear_fc1)\.(?:weight|bias)$/,
     component: 'projector',
     module: 'projector_linear1',
     category: 'projector',
     submodule: 'Spatial Merger MLP 1',
   },
   {
-    re: /^(?:model\.)?visual\.merger\.mlp\.2\.(?:weight|bias)$/,
+    re: /^(?:model\.)?visual\.merger\.(?:mlp\.2|linear_fc2)\.(?:weight|bias)$/,
     component: 'projector',
     module: 'projector_linear2',
     category: 'projector',
