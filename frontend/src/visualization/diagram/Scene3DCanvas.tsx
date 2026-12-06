@@ -435,21 +435,30 @@ export function Scene3DCanvas({
       box.getCenter(center)
       box.getSize(boxSize)
 
-      const radius = Math.max(3.2, boxSize.length() * 0.5)
+      const radius = Math.max(2.8, boxSize.length() * 0.46)
       const dist = opts?.zoomClose
-        ? Math.max(10.0, Math.min(24, radius * 2.05))
-        : Math.max(13.5, Math.min(30, radius * 2.35))
+        ? Math.max(7.2, Math.min(18, radius * 1.55))
+        : Math.max(9.0, Math.min(22, radius * 1.72))
       // Readable, balanced 3/4 isometric angle showing front, top, and side faces + conduits
       const offset = new THREE.Vector3(dist * 0.68, dist * 0.44, dist * 0.86)
-      const goalPos = center.clone().add(offset)
+      // Pan camera look-at slightly left and down in view space so hero cluster sits
+      // clear of both the top-left stage HUD card and bottom-left role legend pill.
+      const viewForward = offset.clone().negate().normalize()
+      const viewRight = new THREE.Vector3().crossVectors(viewForward, new THREE.Vector3(0, 1, 0)).normalize()
+      const viewUp = new THREE.Vector3().crossVectors(viewRight, viewForward).normalize()
+      const hudClearShift = viewRight
+        .multiplyScalar(-dist * 0.14)
+        .add(viewUp.multiplyScalar(-dist * 0.05))
+      const lookCenter = center.clone().add(hudClearShift)
+      const goalPos = lookCenter.clone().add(offset)
       if (opts?.immediate) {
         camState.camera.position.copy(goalPos)
-        camState.controls.target.copy(center)
+        camState.controls.target.copy(lookCenter)
         camState.controls.update()
         camState.lerpTargetPos = null
         camState.lerpTargetLook = null
       } else {
-        camState.lerpTargetLook = center
+        camState.lerpTargetLook = lookCenter
         camState.lerpTargetPos = goalPos
       }
     },
@@ -621,7 +630,7 @@ export function Scene3DCanvas({
     const initH = Math.max(260, Math.floor(rect.height))
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
     renderer.setSize(initW, initH)
-    renderer.setClearColor('#f4f7fb', 1)
+    renderer.setClearColor('#f8fafc', 1)
     renderer.toneMapping = THREE.ACESFilmicToneMapping
     renderer.toneMappingExposure = 1.06
     renderer.domElement.style.display = 'block'
@@ -630,7 +639,7 @@ export function Scene3DCanvas({
     container.appendChild(renderer.domElement)
 
     const scene = new THREE.Scene()
-    scene.fog = new THREE.FogExp2('#f4f7fb', 0.0024)
+    scene.fog = new THREE.FogExp2('#f8fafc', 0.002)
 
     const camera = new THREE.PerspectiveCamera(42, initW / initH, 0.1, 800)
     const controls = new OrbitControls(camera, renderer.domElement)
@@ -699,6 +708,7 @@ export function Scene3DCanvas({
 
     // Build 3D models per node
     const boxBounds = new THREE.Box3()
+    let nodeIdx = 0
     for (const node of visibleNodes) {
       const dims = resolveBlockDimensions(node, spec, preset)
       const pos = toWorldPos(node, layout, dims.zOffset)
@@ -707,11 +717,27 @@ export function Scene3DCanvas({
 
       let handle: SceneModelAnimHandle
       const kind = node.kind
+      const isVisionNode = classifyNodeStream(node) === 'vision'
+      const nodeHiddenSize = isVisionNode ? (spec.vision?.hidden_size ?? spec.hidden_size) : spec.hidden_size
+      const nodeSeqLen = isVisionNode ? initVisionGrid.numPatches : Math.max(1, initTokens.length)
+      const curSeed = 100 + nodeIdx * 37
+      nodeIdx += 1
 
       if (kind === 'tokens_io' || kind === 'tokenized_text' || kind === 'sample_input') {
         handle = buildTokenStreamAndTokenizerModel(reg, node.id, node, initTokens, dims.width, dims.height * 1.4, dims.depth)
       } else if (kind === 'embedding') {
-        handle = buildEmbeddingLutBedModel(reg, node.id, node, initTokens, dims.width, dims.height, dims.depth, preset)
+        handle = buildEmbeddingLutBedModel(
+          reg,
+          node.id,
+          node,
+          initTokens,
+          dims.width,
+          dims.height,
+          dims.depth,
+          preset,
+          spec.vocab_size,
+          nodeHiddenSize,
+        )
       } else if (kind === 'image_input' || kind === 'patch_embed') {
         handle = buildVisionImagePatchifyModel(reg, node.id, node, initVisionGrid, dims.width, dims.height, dims.depth, kind === 'patch_embed')
       } else if (kind === 'vision_cls_reg') {
@@ -741,8 +767,22 @@ export function Scene3DCanvas({
         const isVision = node.component === 'vision' || node.id.includes('vision_')
         const hq = isVision ? (spec.vision?.attention.num_heads ?? 12) : spec.attention.num_heads
         const hkv = isVision ? (spec.vision?.attention.num_kv_heads ?? hq) : spec.attention.num_kv_heads
+        const headDim = resolveAttentionHeadDim(spec, isVision)
         const isKv = kind === 'k_proj' || kind === 'v_proj'
-        handle = buildAttentionHeadFanoutModel(reg, node.id, node, hq, hkv, isKv, dims.width, dims.height, dims.depth, preset)
+        handle = buildAttentionHeadFanoutModel(
+          reg,
+          node.id,
+          node,
+          hq,
+          hkv,
+          isKv,
+          dims.width,
+          dims.height,
+          dims.depth,
+          preset,
+          headDim,
+          nodeSeqLen,
+        )
       } else if (preset >= 2 && (kind === 'attn_scores' || kind === 'softmax_op' || kind === 'softmax_bidir_op')) {
         const stream = classifyNodeStream(node)
         const mask = resolveMaskMode(spec, node, {
@@ -818,13 +858,36 @@ export function Scene3DCanvas({
       } else if (kind === 'hadamard_op') {
         handle = buildRingOpModel(reg, node.id, node, 'hadamard', 0.85)
       } else if (kind.includes('norm')) {
-        handle = buildNormStripModel(reg, node.id, node, dims.width, dims.height, dims.depth, preset)
+        handle = buildNormStripModel(reg, node.id, node, dims.width, dims.height, dims.depth, preset, nodeHiddenSize)
       } else {
         const role = classifyExtendedRole(node)
-        handle = buildTensorSlabModel(reg, node.id, node, role, dims.width, dims.height, dims.depth, preset)
+        handle = buildTensorSlabModel(reg, node.id, node, role, dims.width, dims.height, dims.depth, preset, {
+          cols: typeof node.in_dim === 'number' ? node.in_dim : nodeHiddenSize,
+          rows: typeof node.out_dim === 'number' ? node.out_dim : nodeSeqLen,
+          depthCells: nodeSeqLen,
+          seed: curSeed,
+        })
       }
 
-      if (preset >= 3) {
+      const isKeyKind =
+        kind === 'tokens_io' ||
+        kind === 'embedding' ||
+        kind === 'image_input' ||
+        kind === 'patch_embed' ||
+        kind === 'attention' ||
+        kind === 'vision_attention' ||
+        kind === 'cross_attention' ||
+        kind === 'softmax_op' ||
+        kind === 'softmax_bidir_op' ||
+        kind === 'ffn' ||
+        kind === 'moe' ||
+        kind === 'projector' ||
+        kind === 'spatial_merge' ||
+        kind === 'mm_fusion' ||
+        kind === 'lm_head' ||
+        kind === 'vision_head'
+
+      if (preset >= 3 || (preset === 2 && (isKeyKind || node.id === selectedNodeId))) {
         const axisLabels = resolveCalliperAxisLabels(node, spec, initTokens, initVisionGrid)
         const accentHex = ROLE_PALETTES[classifyExtendedRole(node)].highlight
         const callipers = buildDimensionCallipersGroup(reg, dims, axisLabels, accentHex)
@@ -856,25 +919,6 @@ export function Scene3DCanvas({
       }
 
       boxBounds.expandByPoint(pos)
-
-      // Register candidate floating label for key blocks
-      const isKeyKind =
-        kind === 'tokens_io' ||
-        kind === 'embedding' ||
-        kind === 'image_input' ||
-        kind === 'patch_embed' ||
-        kind === 'attention' ||
-        kind === 'vision_attention' ||
-        kind === 'cross_attention' ||
-        kind === 'softmax_op' ||
-        kind === 'softmax_bidir_op' ||
-        kind === 'ffn' ||
-        kind === 'moe' ||
-        kind === 'projector' ||
-        kind === 'spatial_merge' ||
-        kind === 'mm_fusion' ||
-        kind === 'lm_head' ||
-        kind === 'vision_head'
 
       if (isKeyKind || node.id === selectedNodeId) {
         floatingLabels.push({
@@ -966,23 +1010,52 @@ export function Scene3DCanvas({
       addConduit('residual', 'residual_add', start, end, '#059669', 0.085, railOffsetX, -0.9, 4)
     }
 
-    // Crisp light studio ground grid beneath the entire network
+    // Subtle light studio architectural plinth and baseline guide rails beneath the network
     const center = new THREE.Vector3()
     const size = new THREE.Vector3()
     if (!boxBounds.isEmpty()) {
       boxBounds.getCenter(center)
       boxBounds.getSize(size)
     }
-    const gridSpan = Math.max(48, Math.ceil(Math.max(size.x, size.y) * 1.4))
-    const gridHelper = new THREE.GridHelper(gridSpan, 24, '#cbd5e1', '#e2e8f0')
-    reg.trackGeo(gridHelper.geometry)
-    if (Array.isArray(gridHelper.material)) {
-      gridHelper.material.forEach(m => reg.trackMat(m))
-    } else {
-      reg.trackMat(gridHelper.material)
-    }
-    gridHelper.position.set(center.x, boxBounds.isEmpty() ? -12 : boxBounds.min.y - 4.5, center.z)
-    scene.add(gridHelper)
+    const plinthY = boxBounds.isEmpty() ? -12 : boxBounds.min.y - 4.2
+    const plinthW = Math.max(26, size.x + 12)
+    const plinthD = Math.max(16, size.z + 10)
+    const plinthGeo = reg.trackGeo(new THREE.BoxGeometry(plinthW, 0.14, plinthD))
+    const plinthMat = reg.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: '#eef2f6',
+        roughness: 0.92,
+        metalness: 0.02,
+      }),
+    )
+    const plinthMesh = new THREE.Mesh(plinthGeo, plinthMat)
+    plinthMesh.position.set(center.x, plinthY, center.z)
+    scene.add(plinthMesh)
+
+    const plinthEdgesGeo = reg.trackGeo(new THREE.EdgesGeometry(plinthGeo))
+    const plinthEdgesMat = reg.trackMat(
+      new THREE.LineBasicMaterial({ color: '#cbd5e1', transparent: true, opacity: 0.72 }),
+    )
+    const plinthEdges = new THREE.LineSegments(plinthEdgesGeo, plinthEdgesMat)
+    plinthEdges.position.copy(plinthMesh.position)
+    scene.add(plinthEdges)
+
+    const railPoints: THREE.Vector3[] = []
+    const railY = plinthY + 0.09
+    const halfW = plinthW * 0.48
+    const halfD = plinthD * 0.48
+    railPoints.push(
+      new THREE.Vector3(center.x - halfW, railY, center.z),
+      new THREE.Vector3(center.x + halfW, railY, center.z),
+      new THREE.Vector3(center.x, railY, center.z - halfD),
+      new THREE.Vector3(center.x, railY, center.z + halfD),
+    )
+    const railGeo = reg.trackGeo(new THREE.BufferGeometry().setFromPoints(railPoints))
+    const railMat = reg.trackMat(
+      new THREE.LineBasicMaterial({ color: '#cbd5e1', transparent: true, opacity: 0.55 }),
+    )
+    const railLines = new THREE.LineSegments(railGeo, railMat)
+    scene.add(railLines)
 
     // Initial Camera Framing (above & centered)
     const fitDist = Math.max(24, Math.max(size.x, size.y) * 0.92)
@@ -1210,19 +1283,32 @@ export function Scene3DCanvas({
       const animKind: FlowAnimationKind | undefined = curStage?.animationKind
       const hasSpotlight = Boolean(curSelected) || playing || focusTriggerRef.current > 0 || stageTargetSet.size > 0
 
-      // Animate procedural 3D models, toggle Preset 3 callipers, spotlight active & dim distant blocks
+      // Animate procedural 3D models, toggle single-primary callipers, spotlight active & dim distant blocks
+      const primaryCalliperNodeId = curSelected ?? curStage?.targetNodeIds?.[0] ?? null
       for (const h of handles) {
         const isStageActive = stageTargetSet.has(h.nodeId)
         const isSelected = curSelected === h.nodeId
         const isConnected = flowFromSet.has(h.nodeId) || flowToSet.has(h.nodeId)
         if (h.callipersGroup) {
-          h.callipersGroup.visible = isSelected || isStageActive
+          h.callipersGroup.visible = h.nodeId === primaryCalliperNodeId
         }
         if (h.update) {
           const isFocused = isStageActive || isSelected
           h.update(isFocused ? focusElapsed : elapsed, isFocused && !playing ? 1.0 : speed, isFocused, animKind)
         }
         const dimFactor = !hasSpotlight || isSelected || isStageActive || isConnected ? 1.0 : 0.62
+        const waveRow = playing || isStageActive || isSelected ? (focusElapsed * 0.22) % 1.0 : -1.0
+        const studioDimMix = !hasSpotlight || isSelected || isStageActive || isConnected ? 0.0 : 0.42
+        if (h.shaderMaterials) {
+          const shaderTime = isStageActive || isSelected ? focusElapsed : elapsed
+          for (const sm of h.shaderMaterials) {
+            if (sm.uniforms.uTime) sm.uniforms.uTime.value = shaderTime
+            if (sm.uniforms.uWaveRow) sm.uniforms.uWaveRow.value = waveRow
+            if (sm.uniforms.uIsActive) sm.uniforms.uIsActive.value = isStageActive ? 1.0 : 0.0
+            if (sm.uniforms.uIsSelected) sm.uniforms.uIsSelected.value = isSelected ? 1.0 : 0.0
+            if (sm.uniforms.uDimMix) sm.uniforms.uDimMix.value = studioDimMix
+          }
+        }
         if (h.dimmableMaterials) {
           for (const entry of h.dimmableMaterials) {
             const mat = entry.mat as THREE.Material & { opacity: number }
@@ -1395,7 +1481,7 @@ export function Scene3DCanvas({
           height: '100%',
           minHeight: 320,
           padding: 32,
-          background: '#f4f7fb',
+          background: '#f8fafc',
           color: '#0f172a',
           borderRadius: 8,
           textAlign: 'center',
@@ -1418,7 +1504,7 @@ export function Scene3DCanvas({
         height: '100%',
         minHeight: 320,
         overflow: 'hidden',
-        background: '#f4f7fb',
+        background: '#f8fafc',
       }}
     >
       <div ref={containerRef} className="scene3d-webgl-mount" style={{ width: '100%', height: '100%' }} />

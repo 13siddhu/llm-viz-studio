@@ -31,6 +31,7 @@ import type {
 } from '../../engine/semantic/types'
 import {
   ArrowLeftIcon,
+  BrandLogoIcon,
   CameraIcon,
   CheckIcon,
   ChevronDownIcon,
@@ -1093,17 +1094,6 @@ export default function DiagramView({ model }: { model: string }) {
             <button type="button" aria-pressed={!spatial} onClick={() => setSpatial(false)}>2D</button>
             <button type="button" aria-pressed={spatial} onClick={() => setSpatial(true)}>3D</button>
           </div>
-          <button
-            type="button"
-            className="toolbar-btn toolbar-btn-tour"
-            onClick={() => {
-              setInferenceInitialTab('tour')
-              setShowInference(true)
-            }}
-            title="Open interactive Model Tour & Live Tensor Execution"
-          >
-            Full Tour
-          </button>
           <div className="detail-slider-control">
             <div className="slider-pills" role="radiogroup" aria-label="Detail Preset">
               {([1, 2, 3] as DetailPreset[]).map(p => (
@@ -1328,16 +1318,29 @@ export default function DiagramView({ model }: { model: string }) {
             </>
           )}
 
-          {/* Export Menu Dropdown */}
-          <div className="export-dropdown-wrap" ref={exportRef}>
+          {/* Full Tour + Export Vertical Stack */}
+          <div className="toolbar-export-stack">
             <button
               type="button"
-              className="toolbar-btn btn-export-main"
-              onClick={() => setShowExportMenu(prev => !prev)}
-              aria-expanded={showExportMenu}
+              className="toolbar-btn toolbar-btn-tour"
+              onClick={() => {
+                setInferenceInitialTab('tour')
+                setShowInference(true)
+              }}
+              title="Open interactive Model Tour & Live Tensor Execution"
             >
-              {spatial ? 'Export 3D' : 'Export 2D'} <ChevronDownIcon size={12} />
+              <BrandLogoIcon size={15} />
+              <span>Full Tour</span>
             </button>
+            <div className="export-dropdown-wrap" ref={exportRef}>
+              <button
+                type="button"
+                className="toolbar-btn btn-export-main"
+                onClick={() => setShowExportMenu(prev => !prev)}
+                aria-expanded={showExportMenu}
+              >
+                {spatial ? 'Export 3D' : 'Export 2D'} <ChevronDownIcon size={12} />
+              </button>
 
             {showExportMenu && (
               <div className="export-menu-dropdown" role="menu">
@@ -1413,6 +1416,7 @@ export default function DiagramView({ model }: { model: string }) {
                 </button>
               </div>
             )}
+            </div>
           </div>
         </div>
       </div>
@@ -1572,50 +1576,11 @@ export default function DiagramView({ model }: { model: string }) {
               </button>
             </div>
 
-            <div
-              className="flow-sim-scrubber flow-sim-collapsible"
-              role="tablist"
-              aria-label="Forward pass stages"
-              onKeyDown={e => {
-                if (e.key === 'ArrowRight') {
-                  e.preventDefault()
-                  setIsFlowPlaying(false)
-                  selectFlowStage(activeStageIndex + 1)
-                } else if (e.key === 'ArrowLeft') {
-                  e.preventDefault()
-                  setIsFlowPlaying(false)
-                  selectFlowStage(activeStageIndex - 1)
-                } else if (e.key === 'Home') {
-                  e.preventDefault()
-                  setIsFlowPlaying(false)
-                  selectFlowStage(0)
-                } else if (e.key === 'End') {
-                  e.preventDefault()
-                  setIsFlowPlaying(false)
-                  selectFlowStage(flowTimeline.length - 1)
-                }
-              }}
-            >
-              {flowTimeline.map((st, idx) => (
-                <button
-                  key={st.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={idx === activeStageIndex}
-                  className={`flow-sim-chip ${idx === activeStageIndex ? 'is-active' : ''}`}
-                  onClick={() => {
-                    setIsFlowPlaying(false)
-                    selectFlowStage(idx)
-                  }}
-                  title={`${st.title} — ${st.subtitle}`}
-                >
-                  {idx + 1}. {st.title}
-                </button>
-              ))}
-            </div>
-
             {currentStage && (
               <div className="flow-sim-stage-meta">
+                <span className="flow-sim-stage-counter">
+                  {activeStageIndex + 1} / {flowTimeline.length}
+                </span>
                 <span className="flow-sim-stage-title">{currentStage.title}</span>
                 <code className="flow-sim-stage-shape">{currentStage.tensorShape}</code>
                 <span className="flow-sim-stage-formula">{currentStage.formula}</span>

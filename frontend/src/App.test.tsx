@@ -312,11 +312,11 @@ describe('unified interactive diagram viewer test', () => {
     expect(Number(scene3d().getAttribute('data-stage-index'))).toBe(stageBeforeStep + 1)
     expect(Number(scene3d().getAttribute('data-focus-trigger'))).toBeGreaterThan(focusBeforeStep)
     expect(container.querySelector('.flow-sim-stage-meta')?.textContent).toBeTruthy()
+    expect(container.querySelector('.flow-sim-stage-counter')?.textContent).toContain(`${stageBeforeStep + 2} / `)
 
-    // Clicking a flow-sim-chip updates both activeStageIndex and Inspector selection
-    const firstFlowChip = container.querySelectorAll<HTMLButtonElement>('.flow-sim-chip')[0]!
-    await act(async () => firstFlowChip.click())
-    expect(scene3d().getAttribute('data-stage-index')).toBe('0')
+    // Numbered stage pill scrubber is removed
+    expect(container.querySelector('.flow-sim-scrubber')).toBeNull()
+    expect(container.querySelectorAll('.flow-sim-chip').length).toBe(0)
 
     const speed2x = Array.from(container.querySelectorAll<HTMLButtonElement>('.flow-sim-speed-btn'))
       .find(b => b.textContent === '2×')!
@@ -378,8 +378,13 @@ describe('unified interactive diagram viewer test', () => {
     expect(attention().getAttribute('aria-pressed')).toBe('true')
     expect(document.activeElement).toBe(attention())
 
-    // Main toolbar Full Tour button opens InferenceWalkthrough modal
-    const fullTourBtn = container.querySelector<HTMLButtonElement>('.toolbar-btn-tour')!
+    // Full Tour button sits directly above Export in .toolbar-export-stack inside .toolbar-right-group
+    const exportStack = container.querySelector<HTMLElement>('.toolbar-right-group .toolbar-export-stack')!
+    expect(exportStack).not.toBeNull()
+    const stackChildren = Array.from(exportStack.children)
+    expect(stackChildren[0].classList.contains('toolbar-btn-tour')).toBe(true)
+    expect(stackChildren[1].classList.contains('export-dropdown-wrap')).toBe(true)
+    const fullTourBtn = stackChildren[0] as HTMLButtonElement
     expect(fullTourBtn.textContent?.trim()).toBe('Full Tour')
     await act(async () => {
       fullTourBtn.click()
