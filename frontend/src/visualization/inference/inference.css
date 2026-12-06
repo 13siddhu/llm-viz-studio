@@ -1,7 +1,7 @@
 .inference-dialog {
   width: min(1140px, calc(100vw - 32px));
   max-width: none;
-  max-height: min(92dvh, 960px);
+  max-height: 90dvh;
   margin: auto;
   padding: 0;
   border: 1px solid #b8cbd2;
@@ -9,7 +9,13 @@
   color: #192e40;
   background: #f5f8fa;
   box-shadow: 0 24px 100px #10243740;
-  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.inference-dialog:not([open]) {
+  display: none;
 }
 
 .inference-dialog::backdrop {
@@ -18,21 +24,61 @@
   backdrop-filter: blur(4px);
 }
 .inference-dialog :is(p, h2, h3, h4) { margin: 0; }
+.inference-top-zone {
+  flex-shrink: 0;
+  background: #fff;
+  border-bottom: 1px solid #d7e4ea;
+  z-index: 3;
+}
 .inference-header, .inference-footer {
-  padding: 16px 22px;
+  padding: 14px 22px;
   background: #fff;
 }
 
 .inference-header {
-  position: sticky;
-  top: 0;
-  z-index: 3;
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   gap: 12px;
-  border-bottom: 1px solid #d7e4ea;
+}
+
+.inference-nav-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 22px;
+  border-top: 1px solid #e4edf1;
+  background: #f7fafc;
+}
+
+.inference-nav-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.inference-step-counter {
+  flex-shrink: 0;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid #c3d7df;
+  background: #edf4f7;
+  color: #1e4254;
+  font: 700 11px/1.2 ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.inference-nav-title {
+  min-width: 0;
+  font-size: 13px;
+  color: #192e40;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .inference-header h2 { font-size: 22px; }
@@ -95,7 +141,13 @@
   font-family: ui-monospace, monospace;
 }
 
-.inference-body { padding: 18px 22px; }
+.inference-body {
+  padding: 18px 22px;
+  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
+  scrollbar-gutter: stable;
+}
 .inference-prompt label { display: block; font-size: 13px; font-weight: 700; }
 .inference-input-row { display: flex; gap: 8px; margin: 6px 0; }
 .inference-input-row input {
@@ -191,7 +243,16 @@
   text-transform: uppercase;
   color: #0a625d;
 }
-.inference-step-buttons { display: flex; gap: 4px; flex-shrink: 0; }
+.inference-step-buttons { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.inference-step-buttons .toolbar-btn {
+  height: 30px;
+  padding: 0 10px;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+}
 .inference-step-buttons button:disabled { opacity: .45; cursor: default; }
 
 .tour-pill-row {
@@ -324,7 +385,7 @@
 .inference-distribution > div { display: grid; grid-template-columns: 18px 1fr 53px; gap: 6px; align-items: center; font-size: 11px; }
 .inference-distribution meter { width: 100%; accent-color: #0b7a70; }
 .inference-distribution span { text-align: right; font-variant-numeric: tabular-nums; }
-.inference-footer { border-top: 1px solid #d7e4ea; }
+.inference-footer { border-top: 1px solid #d7e4ea; flex-shrink: 0; }
 
 .inference-tensor-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; }
 .inference-tensor-controls .inference-tensor-select { margin: 0; }
@@ -341,17 +402,87 @@
 .inference-mode button[aria-pressed="true"] { color: #fff; background: #0a625d; }
 .inference-volume { margin: 8px 0 0; padding: 10px; border: 1px solid #dce7eb; border-radius: 6px; background: #f4f8fa; }
 .inference-volume svg { display: block; width: 100%; max-height: 260px; }
+.inference-volume g polygon { transition: fill 120ms ease, stroke 120ms ease; }
 .inference-volume figcaption { display: flex; flex-wrap: wrap; gap: 5px 14px; justify-content: space-between; color: #496175; font-size: 11px; }
 .inference-volume-meta {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 6px 12px;
+  gap: 6px 10px;
+  min-height: 26px;
   margin-bottom: 6px;
   font-size: 11px;
 }
-.inference-volume-readout { font-weight: 700; color: #164945; font-family: ui-monospace, monospace; }
+.inference-volume-readout {
+  flex: 1 1 200px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 700;
+  color: #164945;
+  font-family: ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.inference-volume-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+.inference-wave-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 210px;
+  max-width: 260px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid #b6dbd4;
+  background: #e6f5f1;
+  color: #0f4c46;
+  font: 600 11px/1 ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-sizing: border-box;
+}
+.inference-wave-badge.is-paused {
+  border-color: #c8d6dd;
+  background: #edf3f6;
+  color: #425a6c;
+}
+.inference-wave-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #0a7b70;
+  flex-shrink: 0;
+}
+.inference-wave-badge.is-paused .inference-wave-dot {
+  background: #6d8496;
+}
+.inference-volume-toggle {
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid #b5cad3;
+  border-radius: 5px;
+  background: #fff;
+  color: #19374b;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.inference-volume-toggle[aria-pressed="true"] {
+  border-color: #0a625d;
+  color: #0a625d;
+  background: #eef8f6;
+}
 .inference-volume-formula {
   padding: 2px 6px;
   border-radius: 4px;
@@ -364,6 +495,7 @@
 @media (max-width: 760px) {
   .inference-dialog { width: calc(100vw - 16px); }
   .inference-header, .inference-footer, .inference-body { padding: 12px; }
+  .inference-nav-bar { padding: 8px 12px; flex-wrap: wrap; gap: 6px 10px; }
   .inference-workbench { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .inference-steps { display: flex; flex-wrap: wrap; gap: 2px; }
   .inference-steps button { white-space: nowrap; font-size: 11px; padding: 5px 7px; }

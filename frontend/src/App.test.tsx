@@ -147,6 +147,19 @@ describe('unified interactive diagram viewer test', () => {
     if (typeof (globalThis as any).DOMMatrixReadOnly === 'undefined') {
       ;(globalThis as any).DOMMatrixReadOnly = class {} as any
     }
+    if (typeof HTMLDialogElement !== 'undefined') {
+      if (!HTMLDialogElement.prototype.showModal) {
+        HTMLDialogElement.prototype.showModal = function () {
+          this.setAttribute('open', '')
+        }
+      }
+      if (!HTMLDialogElement.prototype.close) {
+        HTMLDialogElement.prototype.close = function () {
+          this.removeAttribute('open')
+          this.dispatchEvent(new Event('close'))
+        }
+      }
+    }
   })
 
   it('renders unified interactive diagram with detail presets and persists model state', async () => {
@@ -254,6 +267,16 @@ describe('unified interactive diagram viewer test', () => {
 
     expect(attention()).not.toBeNull()
 
+    // Inspector is always visible (no Close Inspector button, no toolbar toggle, no walkthrough box)
+    expect(container.querySelector('.contextual-inspector-panel')).not.toBeNull()
+    expect(container.querySelector('button[aria-label="Close Inspector"]')).toBeNull()
+    expect(
+      Array.from(container.querySelectorAll('.diagram-workspace-toolbar button')).find(b =>
+        b.textContent?.trim() === 'Inspector'
+      )
+    ).toBeUndefined()
+    expect(container.querySelector('.tensor-walkthrough')).toBeNull()
+
     // Switch to 3D: lazy-loads Scene3DCanvas and renders 3D Flow Simulation Control Bar
     await act(async () => viewButton('3D').click())
     await act(async () => {
@@ -265,30 +288,12 @@ describe('unified interactive diagram viewer test', () => {
     expect(scene3d().getAttribute('data-preset')).toBe('3')
     expect(scene3d().getAttribute('data-tokens')).toContain('The|capital|of|France|is')
 
-    // Guided Tour works in 3D mode with fixed top control bar BEFORE chips, syncing stage + focusTrigger
-    const walkthroughNav = container.querySelector('.tensor-walkthrough')!
-    const navChildren = Array.from(walkthroughNav.children)
-    const actionsIdx = navChildren.findIndex(el => el.classList.contains('tensor-walkthrough-actions'))
-    const chipsIdx = navChildren.findIndex(el => el.classList.contains('tour-phase-chips'))
-    expect(actionsIdx).toBeGreaterThanOrEqual(0)
-    expect(chipsIdx).toBeGreaterThan(actionsIdx)
-
-    const button = (name: string) => Array.from(container.querySelectorAll('button'))
-      .find(element => element.textContent?.trim() === name)!
-    expect((button('Previous') as HTMLButtonElement).disabled).toBe(true)
-
-    const focusBeforeWalkthrough = Number(scene3d().getAttribute('data-focus-trigger'))
-    await act(async () => button('Start walkthrough').click())
-    expect(container.querySelector('.tensor-step-count')?.textContent).toMatch(/^1 of /)
-    expect(container.querySelector('.contextual-inspector-panel h3')?.textContent).toMatch(/Tokenized/)
-    const focusAfterStart = Number(scene3d().getAttribute('data-focus-trigger'))
-    expect(focusAfterStart).toBeGreaterThan(focusBeforeWalkthrough)
-
-    await act(async () => button('Next').click())
-    expect(container.querySelector('.tensor-step-count')?.textContent).toMatch(/^2 of /)
-    expect(Number(scene3d().getAttribute('data-focus-trigger'))).toBeGreaterThan(focusAfterStart)
-    const stageAfterWalkthrough = Number(scene3d().getAttribute('data-stage-index'))
-    expect(stageAfterWalkthrough).toBeGreaterThan(0)
+    // Follow Camera defaults to active (true) in 3D mode, and Inspector walkthrough box stays absent
+    expect(scene3d().getAttribute('data-follow-camera')).toBe('true')
+    const followCamBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('.flow-sim-bar button'))
+      .find(el => el.textContent?.includes('Follow Camera'))!
+    expect(followCamBtn.getAttribute('aria-pressed')).toBe('true')
+    expect(container.querySelector('.tensor-walkthrough')).toBeNull()
 
     // Flow Simulation Bar controls: prompt edit, speed, Play/Pause, Step Next, Follow Camera, Reset
     const simBar = container.querySelector('.flow-sim-bar')!
@@ -299,10 +304,13 @@ describe('unified interactive diagram viewer test', () => {
     })
     expect(scene3d().getAttribute('data-tokens')).toContain('Hello|neural|network')
 
+    const stageBeforeStep = Number(scene3d().getAttribute('data-stage-index'))
+    const focusBeforeStep = Number(scene3d().getAttribute('data-focus-trigger'))
     await act(async () => {
       container.querySelector<HTMLButtonElement>('button[aria-label="Step Next"]')!.click()
     })
-    expect(Number(scene3d().getAttribute('data-stage-index'))).toBe(stageAfterWalkthrough + 1)
+    expect(Number(scene3d().getAttribute('data-stage-index'))).toBe(stageBeforeStep + 1)
+    expect(Number(scene3d().getAttribute('data-focus-trigger'))).toBeGreaterThan(focusBeforeStep)
     expect(container.querySelector('.flow-sim-stage-meta')?.textContent).toBeTruthy()
 
     // Clicking a flow-sim-chip updates both activeStageIndex and Inspector selection
@@ -369,6 +377,20 @@ describe('unified interactive diagram viewer test', () => {
     expect(attention().getAttribute('aria-expanded')).toBe('false')
     expect(attention().getAttribute('aria-pressed')).toBe('true')
     expect(document.activeElement).toBe(attention())
+
+    // Main toolbar Full Tour button opens InferenceWalkthrough modal
+    const fullTourBtn = container.querySelector<HTMLButtonElement>('.toolbar-btn-tour')!
+    expect(fullTourBtn.textContent?.trim()).toBe('Full Tour')
+    await act(async () => {
+      fullTourBtn.click()
+    })
+    await act(async () => {
+      await new Promise(r => setTimeout(r, 40))
+    })
+    expect(container.querySelector('dialog.inference-dialog')).not.toBeNull()
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Close live inference"]')?.click()
+    })
 
     await act(async () => {
       root.unmount()
@@ -486,21 +508,21 @@ describe('unified interactive diagram viewer test', () => {
     expect(container.querySelector('.focus-mode-banner')).toBeNull()
     expect(container.querySelector('.interactive-node[data-node-id="layer_2_attention"]')).not.toBeNull()
 
-    // Verify Pan/Zoom is preserved when toggling Inspector
+    // Verify Pan/Zoom is preserved when selecting nodes (Inspector remains always visible)
     const zoomInBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Zoom In"]')!
     await act(async () => {
       zoomInBtn.click()
     })
     const wrapper = () => container.querySelector<HTMLDivElement>('.svg-viewport-wrapper')!
     const zoomedTransform = wrapper().style.transform
+    expect(container.querySelector('.contextual-inspector-panel')).not.toBeNull()
+    expect(container.querySelector('button[aria-label="Close Inspector"]')).toBeNull()
     await act(async () => {
-      container.querySelector<HTMLButtonElement>('button[aria-label="Close Inspector"]')!.click()
+      container.querySelector<SVGElement>('.interactive-node[data-node-id="layer_2_attention"]')!
+        .dispatchEvent(new MouseEvent('click', { bubbles: true }))
     })
     expect(wrapper().style.transform).toBe(zoomedTransform)
-    await act(async () => {
-      Array.from(container.querySelectorAll<HTMLButtonElement>('.toolbar-btn')).find(b => b.textContent?.includes('Inspector'))!.click()
-    })
-    expect(wrapper().style.transform).toBe(zoomedTransform)
+    expect(container.querySelector('.contextual-inspector-panel')).not.toBeNull()
 
     // 3. Compare modal debounces input & renders Vision comparison rows
     const compareBtn = container.querySelector<HTMLButtonElement>('.btn-compare')!

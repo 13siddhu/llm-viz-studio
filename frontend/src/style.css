@@ -1037,59 +1037,21 @@ code {
 .tensor-key-activations { background: #48a78f; }
 .tensor-key-operations { background: #d99b51; }
 
-.tensor-walkthrough {
-  display: grid;
-  gap: 8px;
-  margin-bottom: 16px;
-  padding: 11px;
-  border: 1px solid #c9dedc;
-  border-radius: 8px;
-  background: #eef7f6;
-  color: #20384a;
-  font-size: 12px;
-}
-
-.tensor-walkthrough > div {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 6px;
-}
-
-.tensor-walkthrough-actions {
-  display: flex;
-  flex-wrap: nowrap;
-  align-items: center;
-  gap: 6px;
-  height: 30px;
-  min-height: 30px;
-}
-
-.tensor-walkthrough-actions .toolbar-btn {
-  white-space: nowrap;
-  flex-shrink: 0;
-  height: 30px;
-  padding: 0 8px;
-  font-size: 11px;
-  box-sizing: border-box;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.tensor-step-count {
-  font-variant-numeric: tabular-nums;
-  color: #4c6474;
-  white-space: nowrap;
-}
-
-.tensor-walkthrough-actions button:disabled {
-  opacity: .45;
-  cursor: default;
-}
-
 .is-spatial .svg-viewport-wrapper svg {
   overflow: visible;
+}
+
+.toolbar-btn-tour {
+  background: #164e63;
+  border-color: #164e63;
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.toolbar-btn-tour:hover {
+  background: #0e7490;
+  border-color: #0e7490;
+  color: #ffffff;
 }
 
 .diagram-orbit-controls {
@@ -1709,64 +1671,6 @@ code {
   margin-top: 2px;
 }
 
-.tensor-walkthrough-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 6px;
-}
-
-.tour-phase-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.tour-phase-chip {
-  border: 1px solid #b8d3d0;
-  background: rgba(255, 255, 255, 0.78);
-  color: #1e3a4c;
-  font-size: 10px;
-  font-weight: 600;
-  padding: 2px 7px;
-  border-radius: 999px;
-  cursor: pointer;
-  max-width: 120px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.tour-phase-chip:hover {
-  background: #ffffff;
-  border-color: #0e7490;
-}
-
-.tour-phase-chip.is-active {
-  background: #164e63;
-  color: #ffffff;
-  border-color: #164e63;
-}
-
-.tensor-walkthrough-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-
-.tour-open-modal-btn {
-  margin-left: auto;
-  background: #164e63;
-  color: #ffffff;
-  border-color: #164e63;
-}
-
-.tour-open-modal-btn:hover {
-  background: #0e7490;
-  border-color: #0e7490;
-}
-
 .share-toast.is-error {
   background: #991b1b;
 }
@@ -1937,7 +1841,6 @@ code {
 .btn-exit-focus:focus-visible,
 .btn-focus-section:focus-visible,
 .btn-inline-toggle:focus-visible,
-.tour-phase-chip:focus-visible,
 .flow-sim-collapse-btn:focus-visible {
   outline: 2px solid #0e7490;
   outline-offset: 2px;

@@ -81,16 +81,18 @@ function TensorTable({ tensor, position }: { tensor: ChannelTensor; position: nu
 function TourTab({
   spec,
   steps,
+  tourIndex,
+  onSelectStep,
+  animateSlice,
+  onToggleAnimateSlice,
 }: {
   spec: ArchSpec | null | undefined
   steps: WalkthroughStep[]
+  tourIndex: number
+  onSelectStep: (index: number) => void
+  animateSlice: boolean
+  onToggleAnimateSlice: (next: boolean) => void
 }) {
-  const [tourIndex, setTourIndex] = useState(0)
-
-  useEffect(() => {
-    setTourIndex(0)
-  }, [spec?.name, steps.length])
-
   if (!spec || steps.length === 0) {
     return (
       <div className="tour-empty-state">
@@ -114,7 +116,7 @@ function TourTab({
             type="button"
             key={item.id}
             aria-current={i === safeIndex ? 'step' : undefined}
-            onClick={() => setTourIndex(i)}
+            onClick={() => onSelectStep(i)}
           >
             <span>{i + 1}</span>
             <div>
@@ -131,24 +133,6 @@ function TourTab({
             <span className="tour-phase-eyebrow">{step.phase}</span>
             <h3 id="tour-step-title">{step.title}</h3>
             <p>{step.summary}</p>
-          </div>
-          <div className="inference-step-buttons">
-            <button
-              type="button"
-              className="toolbar-btn"
-              disabled={safeIndex === 0}
-              onClick={() => setTourIndex(safeIndex - 1)}
-            >
-              Previous
-            </button>
-            <button
-              type="button"
-              className="toolbar-btn"
-              disabled={safeIndex >= steps.length - 1}
-              onClick={() => setTourIndex(safeIndex + 1)}
-            >
-              Next
-            </button>
           </div>
         </div>
 
@@ -250,6 +234,8 @@ function TourTab({
               tensor={step.previewMatrix}
               position={0}
               formula={step.previewMatrix.formula}
+              animated={animateSlice}
+              onToggleAnimated={onToggleAnimateSlice}
             />
           </div>
         )}
@@ -270,6 +256,8 @@ export default function InferenceWalkthrough({
 }: InferenceWalkthroughProps) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [activeTab, setActiveTab] = useState<'tour' | 'live'>(() => initialTab ?? (spec ? 'tour' : 'live'))
+  const [tourIndex, setTourIndex] = useState(0)
+  const [animateSlice, setAnimateSlice] = useState(true)
 
   const [prompt, setPrompt] = useState(EXAMPLE_PROMPT)
   const [trace, setTrace] = useState(() => traceInference(EXAMPLE_PROMPT))
@@ -286,6 +274,10 @@ export default function InferenceWalkthrough({
     if (!spec) return []
     return getWalkthroughSteps(spec, tree, layout, preset, selectedLayer, selectedVisionLayer)
   }, [spec, tree, layout, preset, selectedLayer, selectedVisionLayer])
+
+  useEffect(() => {
+    setTourIndex(0)
+  }, [spec?.name, tourSteps.length])
 
   useEffect(() => {
     const modal = dialog.current
@@ -316,6 +308,28 @@ export default function InferenceWalkthrough({
     }
   }
 
+  const safeTourIndex = tourSteps.length > 0 ? Math.min(tourIndex, tourSteps.length - 1) : 0
+  const isTourActive = activeTab === 'tour'
+  const navTotal = isTourActive ? (spec ? tourSteps.length : 0) : trace.steps.length
+  const navIndex = isTourActive ? safeTourIndex : stepIndex
+  const navStepTitle = isTourActive ? tourSteps[safeTourIndex]?.title : step.title
+
+  const handleNavPrev = () => {
+    if (isTourActive) {
+      setTourIndex(Math.max(0, safeTourIndex - 1))
+    } else {
+      goTo(Math.max(0, stepIndex - 1))
+    }
+  }
+
+  const handleNavNext = () => {
+    if (isTourActive) {
+      setTourIndex(Math.min(tourSteps.length - 1, safeTourIndex + 1))
+    } else {
+      goTo(Math.min(trace.steps.length - 1, stepIndex + 1))
+    }
+  }
+
   return (
     <dialog
       className="inference-dialog"
@@ -326,52 +340,98 @@ export default function InferenceWalkthrough({
       }}
       aria-labelledby="inference-title"
     >
-      <header className="inference-header">
-        <div>
-          <h2 id="inference-title">
-            {activeTab === 'tour' && spec ? `Architecture Tour · ${spec.name}` : 'Live inference'}
-          </h2>
-          <p>
-            {activeTab === 'tour' && spec
-              ? `${spec.modality.toUpperCase()} · ${fmtParams(spec.total_params)} params · ${spec.num_layers} layers · H=${spec.hidden_size}`
-              : `Tiny Recall · ${parameterCount.toLocaleString()} learned parameters · ${BLOCK_COUNT} decoder blocks · ${HEADS} heads · ${MODEL_WIDTH} channels`}
-          </p>
-        </div>
-        <div className="inference-header-actions">
-          <div className="inference-tabs" role="tablist" aria-label="Walkthrough mode">
+      <div className="inference-top-zone">
+        <header className="inference-header">
+          <div>
+            <h2 id="inference-title">
+              {activeTab === 'tour' && spec ? `Architecture Tour · ${spec.name}` : 'Live inference'}
+            </h2>
+            <p>
+              {activeTab === 'tour' && spec
+                ? `${spec.modality.toUpperCase()} · ${fmtParams(spec.total_params)} params · ${spec.num_layers} layers · H=${spec.hidden_size}`
+                : `Tiny Recall · ${parameterCount.toLocaleString()} learned parameters · ${BLOCK_COUNT} decoder blocks · ${HEADS} heads · ${MODEL_WIDTH} channels`}
+            </p>
+          </div>
+          <div className="inference-header-actions">
+            <div className="inference-tabs" role="tablist" aria-label="Walkthrough mode">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'tour'}
+                className={activeTab === 'tour' ? 'is-active' : ''}
+                onClick={() => setActiveTab('tour')}
+              >
+                Model Architecture Tour
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'live'}
+                className={activeTab === 'live' ? 'is-active' : ''}
+                onClick={() => setActiveTab('live')}
+              >
+                Live Tensor Execution (Tiny Recall)
+              </button>
+            </div>
             <button
               type="button"
-              role="tab"
-              aria-selected={activeTab === 'tour'}
-              className={activeTab === 'tour' ? 'is-active' : ''}
-              onClick={() => setActiveTab('tour')}
+              className="toolbar-btn"
+              onClick={() => dialog.current?.close()}
+              aria-label="Close live inference"
             >
-              Model Architecture Tour
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'live'}
-              className={activeTab === 'live' ? 'is-active' : ''}
-              onClick={() => setActiveTab('live')}
-            >
-              Live Tensor Execution (Tiny Recall)
+              Close
             </button>
           </div>
-          <button
-            type="button"
-            className="toolbar-btn"
-            onClick={() => dialog.current?.close()}
-            aria-label="Close live inference"
-          >
-            Close
-          </button>
-        </div>
-      </header>
+        </header>
+
+        {navTotal > 0 && (
+          <div className="inference-nav-bar" role="region" aria-label="Walkthrough step navigation">
+            <div className="inference-nav-meta">
+              <span className="inference-step-counter">
+                Step {navIndex + 1} of {navTotal}
+              </span>
+              {navStepTitle && <strong className="inference-nav-title">{navStepTitle}</strong>}
+            </div>
+            <div className="inference-step-buttons">
+              <button
+                type="button"
+                className={`toolbar-btn inference-animate-toggle ${animateSlice ? 'is-active' : ''}`}
+                aria-pressed={animateSlice}
+                onClick={() => setAnimateSlice(prev => !prev)}
+              >
+                {animateSlice ? 'Pause Slice' : 'Animate Slice'}
+              </button>
+              <button
+                type="button"
+                className="toolbar-btn"
+                disabled={navIndex === 0}
+                onClick={handleNavPrev}
+              >
+                Previous
+              </button>
+              <button
+                type="button"
+                className="toolbar-btn"
+                disabled={navIndex >= navTotal - 1}
+                onClick={handleNavNext}
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
 
       <div className="inference-body">
         {activeTab === 'tour' ? (
-          <TourTab spec={spec} steps={tourSteps} />
+          <TourTab
+            spec={spec}
+            steps={tourSteps}
+            tourIndex={safeTourIndex}
+            onSelectStep={setTourIndex}
+            animateSlice={animateSlice}
+            onToggleAnimateSlice={setAnimateSlice}
+          />
         ) : (
           <>
             <div className="inference-micro-banner" role="note">
@@ -443,24 +503,6 @@ export default function InferenceWalkthrough({
                     <h3 id="inference-step-title">{step.title}</h3>
                     <p>{step.description}</p>
                   </div>
-                  <div className="inference-step-buttons">
-                    <button
-                      type="button"
-                      className="toolbar-btn"
-                      disabled={stepIndex === 0}
-                      onClick={() => goTo(stepIndex - 1)}
-                    >
-                      Previous
-                    </button>
-                    <button
-                      type="button"
-                      className="toolbar-btn"
-                      disabled={finalStep}
-                      onClick={() => goTo(stepIndex + 1)}
-                    >
-                      Next
-                    </button>
-                  </div>
                 </div>
                 <div className="inference-tensor-controls">
                   {step.tensors.length > 1 && (
@@ -489,7 +531,13 @@ export default function InferenceWalkthrough({
                   </div>
                 </div>
                 {showVolume ? (
-                  <TensorVolume tensor={tensor} position={position} formula={step.formula} />
+                  <TensorVolume
+                    tensor={tensor}
+                    position={position}
+                    formula={step.formula}
+                    animated={animateSlice}
+                    onToggleAnimated={setAnimateSlice}
+                  />
                 ) : (
                   <TensorTable tensor={tensor} position={position} />
                 )}

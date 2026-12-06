@@ -373,6 +373,7 @@ export function Scene3DCanvas({
     forceLerp: false,
   })
   const prevFollowCameraRef = useRef(followCamera)
+  const prevIsPlayingRef = useRef(isPlaying)
 
   const nodePositionsRef = useRef<Map<string, THREE.Vector3>>(new Map())
   const nodeDimsRef = useRef<Map<string, { width: number; height: number; depth: number }>>(new Map())
@@ -436,12 +437,10 @@ export function Scene3DCanvas({
 
       const radius = Math.max(3.2, boxSize.length() * 0.5)
       const dist = opts?.zoomClose
-        ? Math.max(4.4, Math.min(13.5, radius * 1.12))
-        : Math.max(15, Math.min(34, radius * 2.15))
-      // Elevated overhead 3/4 framing above and close into the active working block
-      const offset = opts?.zoomClose
-        ? new THREE.Vector3(dist * 0.30, dist * 0.90, dist * 0.62)
-        : new THREE.Vector3(dist * 0.52, dist * 0.78, dist * 0.88)
+        ? Math.max(10.0, Math.min(24, radius * 2.05))
+        : Math.max(13.5, Math.min(30, radius * 2.35))
+      // Readable, balanced 3/4 isometric angle showing front, top, and side faces + conduits
+      const offset = new THREE.Vector3(dist * 0.68, dist * 0.44, dist * 0.86)
       const goalPos = center.clone().add(offset)
       if (opts?.immediate) {
         camState.camera.position.copy(goalPos)
@@ -471,10 +470,12 @@ export function Scene3DCanvas({
     camState.lerpTargetLook = camState.defaultTarget.clone()
   }, [resetTrigger])
 
-  // Clear user override only when followCamera transitions false -> true, never on activeStage ticks
+  // Follow activeStage reliably during playback & when Play or Follow Camera is enabled
   useEffect(() => {
     const justEnabledFollow = followCamera && !prevFollowCameraRef.current
+    const justStartedPlaying = isPlaying && !prevIsPlayingRef.current
     prevFollowCameraRef.current = followCamera
+    prevIsPlayingRef.current = isPlaying
 
     const camState = cameraRefs.current
     if (!followCamera) {
@@ -484,16 +485,30 @@ export function Scene3DCanvas({
       }
       return
     }
-    if (justEnabledFollow) {
+    if (justEnabledFollow || justStartedPlaying) {
       camState.userOverrideUntil = 0
     }
     if (camState.isDragging || performance.now() < camState.userOverrideUntil) {
       return
     }
     if (activeStage?.targetNodeIds?.length) {
-      focusCameraOnTargetIds(activeStage.targetNodeIds, { zoomClose: true })
+      const posMap = nodePositionsRef.current
+      const primary = activeStage.targetNodeIds.filter(id => posMap.has(id))
+      let targets = primary
+      if (primary.length <= 1) {
+        const connected = [
+          ...(activeStage.edgeFlowFromIds ?? []),
+          ...(activeStage.edgeFlowToIds ?? []),
+        ].filter(id => posMap.has(id))
+        if (connected.length > 0) {
+          targets = Array.from(new Set([...primary, ...connected.slice(0, 2)]))
+        }
+      }
+      if (targets.length > 0) {
+        focusCameraOnTargetIds(targets, { zoomClose: true })
+      }
     }
-  }, [followCamera, activeStage, focusCameraOnTargetIds])
+  }, [followCamera, isPlaying, activeStage, focusCameraOnTargetIds])
 
   // Explicit walkthrough focus bump (Start / Next / Prev / Chip click): only runs when focusTrigger increments
   useEffect(() => {
@@ -1246,7 +1261,7 @@ export function Scene3DCanvas({
         }
       }
 
-      // Smoothly lerp camera when followCamera is enabled or forceLerp (Reset / Walkthrough Next) is active
+      // Smoothly lerp camera when followCamera is enabled or forceLerp (Reset / Focus) is active
       const camState = cameraRefs.current
       if (
         (camFollow || camState.forceLerp) &&
@@ -1255,8 +1270,10 @@ export function Scene3DCanvas({
         camState.lerpTargetLook &&
         camState.lerpTargetPos
       ) {
-        controls.target.lerp(camState.lerpTargetLook, 0.14)
-        camera.position.lerp(camState.lerpTargetPos, 0.12)
+        const lookAlpha = camState.forceLerp ? 0.13 : 0.085
+        const posAlpha = camState.forceLerp ? 0.11 : 0.07
+        controls.target.lerp(camState.lerpTargetLook, lookAlpha)
+        camera.position.lerp(camState.lerpTargetPos, posAlpha)
         if (camera.position.distanceTo(camState.lerpTargetPos) < 0.2) {
           camState.lerpTargetPos = null
           camState.lerpTargetLook = null

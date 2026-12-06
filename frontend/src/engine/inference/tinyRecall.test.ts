@@ -396,4 +396,170 @@ describe('TensorVolume & InferenceWalkthrough UI', () => {
     await act(async () => root.unmount())
     container.remove()
   })
+
+  it('sweeps active wave across TensorVolume bars via rAF and supports Pause / Animate props', async () => {
+    const rafQueue = new Map<number, FrameRequestCallback>()
+    let nextId = 1
+    const origRaf = globalThis.requestAnimationFrame
+    const origCancelRaf = globalThis.cancelAnimationFrame
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      const id = nextId++
+      rafQueue.set(id, cb)
+      return id
+    }) as typeof requestAnimationFrame
+    globalThis.cancelAnimationFrame = ((id: number) => {
+      rafQueue.delete(id)
+    }) as typeof cancelAnimationFrame
+
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+
+    try {
+      const matrix = {
+        name: 'AttnScores',
+        values: [
+          [0.6, -0.2],
+          [0.3, 0.9],
+        ],
+        rowLabels: ['q0', 'q1'],
+        columnLabels: ['k0', 'k1'],
+      }
+
+      await act(async () => {
+        root.render(createElement(TensorVolume, { tensor: matrix, position: 0 }))
+      })
+
+      const badge = () => container.querySelector('.inference-wave-badge')!
+      expect(badge().classList.contains('is-live')).toBe(true)
+      expect(badge().getAttribute('data-wave-row')).toBe('0')
+      expect(badge().getAttribute('data-wave-col')).toBe('0')
+      expect(container.querySelectorAll('[data-wave-state="active"]').length).toBe(1)
+      expect(container.querySelectorAll('[data-wave-state="axis"]').length).toBe(2)
+
+      // Advance rAF past step interval (~180ms) to sweep to [0, 1]
+      const runFrame = async (ts: number) => {
+        const entries = Array.from(rafQueue.entries())
+        rafQueue.clear()
+        await act(async () => {
+          for (const [, cb] of entries) cb(ts)
+        })
+      }
+      await runFrame(100)
+      await runFrame(750)
+      expect(badge().getAttribute('data-wave-row')).toBe('0')
+      expect(badge().getAttribute('data-wave-col')).toBe('1')
+
+      // Toggle Pause via standalone button
+      const toggleBtn = container.querySelector('.inference-volume-toggle') as HTMLButtonElement
+      expect(toggleBtn.textContent).toBe('Pause')
+      expect(toggleBtn.getAttribute('aria-pressed')).toBe('true')
+      await act(async () => {
+        toggleBtn.click()
+      })
+      expect(toggleBtn.textContent).toBe('Animate')
+      expect(toggleBtn.getAttribute('aria-pressed')).toBe('false')
+      expect(badge().classList.contains('is-paused')).toBe(true)
+
+      // Controlled animated={false} + onToggleAnimated callback
+      const onToggleAnimated = vi.fn()
+      await act(async () => {
+        root.render(
+          createElement(TensorVolume, {
+            tensor: matrix,
+            position: 0,
+            animated: false,
+            onToggleAnimated,
+          }),
+        )
+      })
+      const controlledBtn = container.querySelector('.inference-volume-toggle') as HTMLButtonElement
+      expect(controlledBtn.textContent).toBe('Animate')
+      await act(async () => {
+        controlledBtn.click()
+      })
+      expect(onToggleAnimated).toHaveBeenCalledWith(true)
+    } finally {
+      globalThis.requestAnimationFrame = origRaf
+      globalThis.cancelAnimationFrame = origCancelRaf
+      await act(async () => root.unmount())
+      container.remove()
+    }
+  })
+
+  it('keeps Previous, Next, Step X of Y, and Animate Slice in a fixed top zone above the scrollable body', async () => {
+    ensureDialogPolyfill()
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    const onClose = vi.fn()
+    const spec = parseConfig(gqaConfig, 'Qwen/Qwen2.5-0.5B')
+    const tree = buildSemanticTree(spec, [])
+
+    await act(async () => {
+      root.render(createElement(InferenceWalkthrough, { onClose, spec, tree, preset: 2 }))
+    })
+
+    const dialog = container.querySelector('dialog.inference-dialog')!
+    const topZone = dialog.querySelector(':scope > .inference-top-zone')!
+    const body = dialog.querySelector(':scope > .inference-body')!
+    const footer = dialog.querySelector(':scope > .inference-footer')!
+    expect(topZone).not.toBeNull()
+    expect(body).not.toBeNull()
+    expect(footer).not.toBeNull()
+
+    // Header, tabs, and step nav bar live inside topZone (never inside scrollable body)
+    expect(topZone.querySelector('.inference-header')).not.toBeNull()
+    expect(topZone.querySelector('.inference-tabs')).not.toBeNull()
+    const navBar = topZone.querySelector('.inference-nav-bar')!
+    expect(navBar).not.toBeNull()
+    expect(body.querySelector('.inference-nav-bar')).toBeNull()
+    expect(body.querySelector('.inference-step-buttons')).toBeNull()
+
+    const counter = () => navBar.querySelector('.inference-step-counter')!.textContent!.trim()
+    expect(counter()).toMatch(/^Step 1 of \d+$/)
+
+    const buttons = Array.from(navBar.querySelectorAll('button'))
+    const prevBtn = buttons.find(b => b.textContent === 'Previous') as HTMLButtonElement
+    const nextBtn = buttons.find(b => b.textContent === 'Next') as HTMLButtonElement
+    const animateBtn = buttons.find(b => b.classList.contains('inference-animate-toggle')) as HTMLButtonElement
+    expect(prevBtn.disabled).toBe(true)
+    expect(nextBtn.disabled).toBe(false)
+    expect(animateBtn.textContent).toBe('Pause Slice')
+    expect(animateBtn.getAttribute('aria-pressed')).toBe('true')
+
+    // Advance step via top-zone Next button and toggle Animate Slice
+    await act(async () => {
+      nextBtn.click()
+    })
+    expect(counter()).toMatch(/^Step 2 of \d+$/)
+    expect(prevBtn.disabled).toBe(false)
+
+    // Switch to Live Tensor Execution -> 3D tensor and verify top-zone Animate Slice syncs with TensorVolume
+    const liveTabBtn = Array.from(topZone.querySelectorAll('.inference-tabs button')).find(b =>
+      b.textContent?.includes('Live Tensor Execution'),
+    ) as HTMLButtonElement
+    await act(async () => {
+      liveTabBtn.click()
+    })
+    expect(counter()).toMatch(/^Step 1 of \d+$/)
+
+    const tensor3DBtn = Array.from(body.querySelectorAll('.inference-mode button')).find(
+      b => b.textContent === '3D tensor',
+    ) as HTMLButtonElement
+    await act(async () => {
+      tensor3DBtn.click()
+    })
+    expect(body.querySelector('.inference-wave-badge.is-live')).not.toBeNull()
+
+    await act(async () => {
+      animateBtn.click()
+    })
+    expect(animateBtn.textContent).toBe('Animate Slice')
+    expect(animateBtn.getAttribute('aria-pressed')).toBe('false')
+    expect(body.querySelector('.inference-wave-badge.is-paused')).not.toBeNull()
+
+    await act(async () => root.unmount())
+    container.remove()
+  })
 })

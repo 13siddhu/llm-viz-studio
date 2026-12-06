@@ -13,7 +13,7 @@ import type { MetadataCoverage, TensorInfo } from '../../graph/types'
 import { buildSemanticTree } from '../../engine/semantic/tree'
 import { computeDiagramLayout } from '../../engine/semantic/layout'
 import { renderSemanticDiagram } from '../../engine/semantic/render'
-import { visibleTensorNodes, type DiagramCamera } from '../../engine/semantic/tensorScene'
+import { type DiagramCamera } from '../../engine/semantic/tensorScene'
 import {
   DEFAULT_FLOW_PROMPT,
   buildFlowTimeline,
@@ -40,7 +40,6 @@ import {
   ExternalLinkIcon,
   FitIcon,
   FocusIcon,
-  InspectorIcon,
   PauseIcon,
   PlayIcon,
   ResetIcon,
@@ -162,41 +161,6 @@ function remapVisionLayerNodeId(
   return `vision_layer_${newVLayer}_${nodeId.slice(prefix.length)}`
 }
 
-function collect2dTourNodes(layout: { rootNodes: LayoutedNode[]; allNodes: Map<string, LayoutedNode> }): LayoutedNode[] {
-  const steps: LayoutedNode[] = []
-  const seen = new Set<string>()
-  const skipKinds = new Set(['model', 'layers_container', 'vision_layers_container', 'vision_global_layers_container'])
-  const pushNode = (n: LayoutedNode) => {
-    if (seen.has(n.id)) return
-    seen.add(n.id)
-    steps.push(n)
-  }
-  const walk = (n: LayoutedNode) => {
-    if (!skipKinds.has(n.kind)) {
-      pushNode(n)
-    }
-    if (
-      n.children &&
-      n.children.length > 0 &&
-      (skipKinds.has(n.kind) || n.kind === 'layer_block' || n.kind === 'vision_layer_block' || n.kind === 'embedding_group')
-    ) {
-      for (const c of n.children) {
-        walk(c)
-      }
-    }
-  }
-  for (const r of layout.rootNodes) walk(r)
-  return steps
-}
-
-function shortTourLabel(label: string): string {
-  return label
-    .replace(/\s*\([^)]*\)/g, '')
-    .replace(/^(Pre-Attention|Post-Attention|Pre-FFN|Post-FFN)\s+/i, '')
-    .replace(/\s+layer$/i, '')
-    .slice(0, 22)
-}
-
 export default function DiagramView({ model }: { model: string }) {
   const [spec, setSpec] = useState<ArchSpec | null>(null)
   const [tensors, setTensors] = useState<TensorInfo[]>([])
@@ -235,7 +199,6 @@ export default function DiagramView({ model }: { model: string }) {
   const [showInference, setShowInference] = useState(false)
   const [inferenceInitialTab, setInferenceInitialTab] = useState<'tour' | 'live'>('tour')
   const [spatial, setSpatial] = useState(() => new URLSearchParams(window.location.search).get('view') === '3d')
-  const [showInspector, setShowInspector] = useState(true)
   const [showExportMenu, setShowExportMenu] = useState(false)
   const exportRef = useRef<HTMLDivElement>(null)
 
@@ -554,13 +517,6 @@ export default function DiagramView({ model }: { model: string }) {
     keyboardNode.current = null
   }, [svgString])
 
-  // Tour nodes for both 3D (tensor scene) and 2D (topological flow)
-  const walkthrough = useMemo(() => {
-    if (!layout) return []
-    return spatial ? visibleTensorNodes(layout) : collect2dTourNodes(layout)
-  }, [layout, spatial])
-  const walkthroughIndex = walkthrough.findIndex(node => node.id === selectedNodeId)
-
   const panToNode = useCallback((node: LayoutedNode) => {
     const el = stage.current
     if (!el || !el.clientWidth || !el.clientHeight) return
@@ -577,34 +533,6 @@ export default function DiagramView({ model }: { model: string }) {
     setTx(el.clientWidth / 2 - x * targetScale)
     setTy(el.clientHeight / 2 - y * targetScale)
   }, [spatial])
-
-  const selectTourNode = useCallback(
-    (node: LayoutedNode) => {
-      setSelectedNodeId(node.id)
-      setShowInspector(true)
-      if (spatial) {
-        setIsFlowPlaying(false)
-        const matchedIdx = findFlowStageIndexForNode(flowTimeline, node.id)
-        if (matchedIdx >= 0) {
-          setActiveStageIndex(matchedIdx)
-        }
-        setFocusStageTrigger(n => n + 1)
-        return
-      }
-      const el = stage.current
-      if (el && el.clientWidth && el.clientHeight) {
-        const curScale = scaleRef.current
-        setTx(el.clientWidth / 2 - node.cx * curScale)
-        setTy(el.clientHeight / 2 - (node.topY + node.height / 2) * curScale)
-      }
-    },
-    [spatial, flowTimeline]
-  )
-
-  const moveWalkthrough = (offset: number) => {
-    const next = walkthrough[walkthroughIndex + offset]
-    if (next) selectTourNode(next)
-  }
 
   // Selected node lookup for inspector (fallback to semanticTree if node is inside collapsed group)
   const selectedNode: LayoutedNode | null = useMemo(() => {
@@ -767,7 +695,6 @@ export default function DiagramView({ model }: { model: string }) {
     const node = layout?.allNodes.get(nodeId)
 
     setSelectedNodeId(nodeId)
-    setShowInspector(true)
 
     if (node?.is_expandable) toggleNode(nodeId, node.isExpanded)
   }
@@ -891,7 +818,6 @@ export default function DiagramView({ model }: { model: string }) {
     }
 
     setSelectedNodeId(node.id)
-    setShowInspector(true)
     setShowSearchDropdown(false)
     setSearchQuery('')
     setSearchHighlightIdx(-1)
@@ -1169,14 +1095,14 @@ export default function DiagramView({ model }: { model: string }) {
           </div>
           <button
             type="button"
-            className="toolbar-btn"
+            className="toolbar-btn toolbar-btn-tour"
             onClick={() => {
               setInferenceInitialTab('tour')
               setShowInference(true)
             }}
-            title="Open interactive bbycroft-style Model Tour & Live Tensor Execution"
+            title="Open interactive Model Tour & Live Tensor Execution"
           >
-            Model Tour · Live Exec
+            Full Tour
           </button>
           <div className="detail-slider-control">
             <div className="slider-pills" role="radiogroup" aria-label="Detail Preset">
@@ -1488,15 +1414,6 @@ export default function DiagramView({ model }: { model: string }) {
               </div>
             )}
           </div>
-
-          <button
-            type="button"
-            className={`toolbar-btn ${showInspector ? 'is-active' : ''}`}
-            onClick={() => setShowInspector(!showInspector)}
-            title="Toggle Inspector"
-          >
-            <InspectorIcon size={13} /> Inspector
-          </button>
         </div>
       </div>
 
@@ -1794,7 +1711,6 @@ export default function DiagramView({ model }: { model: string }) {
                   onSelectNode={id => {
                     setSelectedNodeId(id)
                     if (id) {
-                      setShowInspector(true)
                       const matchedIdx = findFlowStageIndexForNode(flowTimeline, id)
                       if (matchedIdx >= 0) {
                         setIsFlowPlaying(false)
@@ -1827,20 +1743,11 @@ export default function DiagramView({ model }: { model: string }) {
           )}
         </div>
 
-        {/* Collapsible Inspector Panel */}
-        {showInspector && (
-          <aside className="panel contextual-inspector-panel">
-            <div className="panel-header">
-              <h3>{selectedNode ? selectedNode.label : 'Architecture'}</h3>
-              <button
-                type="button"
-                className="btn-close-panel"
-                onClick={() => setShowInspector(false)}
-                aria-label="Close Inspector"
-              >
-                <CloseIcon size={14} />
-              </button>
-            </div>
+        {/* Always-Visible Inspector Panel */}
+        <aside className="panel contextual-inspector-panel">
+          <div className="panel-header">
+            <h3>{selectedNode ? selectedNode.label : 'Architecture'}</h3>
+          </div>
 
             <div className="inspector-badges-bar">
               <span className={`modality-pill is-${spec.modality}`}>
@@ -1857,59 +1764,6 @@ export default function DiagramView({ model }: { model: string }) {
                   <li key={`${issue.code}-${idx}`}>{issue.message}</li>
                 ))}
               </ul>
-            )}
-
-            {/* Interactive Guided Tour (available in both 3D & 2D) */}
-            {walkthrough.length > 0 && (
-              <nav className="tensor-walkthrough" aria-label="Architecture walkthrough">
-                <div className="tensor-walkthrough-header">
-                  <strong>{spatial ? 'Architecture walkthrough' : 'Guided tour'}</strong>
-                  <span aria-live="polite" className="tensor-step-count">
-                    {walkthroughIndex < 0 ? `${walkthrough.length} components` : `${walkthroughIndex + 1} of ${walkthrough.length}`}
-                  </span>
-                </div>
-                <div className="tensor-walkthrough-actions">
-                  <button
-                    type="button"
-                    className="toolbar-btn"
-                    disabled={walkthroughIndex <= 0}
-                    onClick={() => moveWalkthrough(-1)}
-                  >
-                    Previous
-                  </button>
-                  <button
-                    type="button"
-                    className="toolbar-btn"
-                    disabled={walkthroughIndex >= walkthrough.length - 1}
-                    onClick={() => moveWalkthrough(1)}
-                  >
-                    {walkthroughIndex < 0 ? 'Start walkthrough' : 'Next'}
-                  </button>
-                  <button
-                    type="button"
-                    className="toolbar-btn tour-open-modal-btn"
-                    onClick={() => {
-                      setInferenceInitialTab('tour')
-                      setShowInference(true)
-                    }}
-                  >
-                    Open Full Tour
-                  </button>
-                </div>
-                <div className="tour-phase-chips" role="list" aria-label="Tour phases">
-                  {walkthrough.slice(0, 12).map((stepNode, idx) => (
-                    <button
-                      key={stepNode.id}
-                      type="button"
-                      className={`tour-phase-chip ${idx === walkthroughIndex ? 'is-active' : ''}`}
-                      onClick={() => selectTourNode(stepNode)}
-                      title={stepNode.label}
-                    >
-                      {shortTourLabel(stepNode.label)}
-                    </button>
-                  ))}
-                </div>
-              </nav>
             )}
 
             {selectedNode ? (
@@ -2068,7 +1922,6 @@ export default function DiagramView({ model }: { model: string }) {
               </div>
             )}
           </aside>
-        )}
       </div>
 
       {/* 1-Click Share Toast Notification */}

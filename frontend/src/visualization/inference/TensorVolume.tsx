@@ -1,17 +1,62 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { ChannelTensor } from '../../engine/inference/tinyRecall'
 
 export interface TensorVolumeProps {
   tensor: ChannelTensor
   position: number
   formula?: string
+  animated?: boolean
+  onToggleAnimated?: (animated: boolean) => void
 }
 
-export default function TensorVolume({ tensor, position, formula }: TensorVolumeProps) {
+export default function TensorVolume({
+  tensor,
+  position,
+  formula,
+  animated,
+  onToggleAnimated,
+}: TensorVolumeProps) {
   const [hovered, setHovered] = useState<{ x: number; y: number; value: number } | null>(null)
+  const [internalAnimated, setInternalAnimated] = useState(true)
+  const [waveIndex, setWaveIndex] = useState(0)
   const { values } = tensor
 
-  if (!values || values.length === 0 || !values[0] || values[0].length === 0) {
+  const isAnimated = animated ?? internalAnimated
+  const rows = values?.length ?? 0
+  const columns = values?.[0]?.length ?? 0
+  const totalCells = rows * columns
+
+  useEffect(() => {
+    setWaveIndex(0)
+  }, [tensor.name, rows, columns])
+
+  useEffect(() => {
+    if (!isAnimated || totalCells <= 1) return
+    if (typeof requestAnimationFrame !== 'function') return
+
+    let rafId = 0
+    let lastTime = 0
+    const stepIntervalMs = Math.max(90, Math.min(180, Math.round(2400 / totalCells)))
+
+    const tick = (now: number) => {
+      if (lastTime === 0) {
+        lastTime = now
+      } else if (now - lastTime >= stepIntervalMs) {
+        lastTime = now
+        setWaveIndex(prev => (prev + 1) % totalCells)
+      }
+      rafId = requestAnimationFrame(tick)
+    }
+
+    rafId = requestAnimationFrame(tick)
+    return () => {
+      if (typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafId)
+      }
+    }
+  }, [isAnimated, totalCells])
+
+  if (!values || rows === 0 || columns === 0) {
     return (
       <figure className="inference-volume">
         <div className="inference-volume-empty" role="status">
@@ -22,8 +67,23 @@ export default function TensorVolume({ tensor, position, formula }: TensorVolume
     )
   }
 
-  const rows = values.length
-  const columns = values[0].length
+  const handleToggleAnimated = () => {
+    const next = !isAnimated
+    if (onToggleAnimated) {
+      onToggleAnimated(next)
+    } else {
+      setInternalAnimated(next)
+    }
+  }
+
+  const safeWaveIndex = waveIndex % totalCells
+  const activeRow = Math.floor(safeWaveIndex / columns)
+  const activeCol = safeWaveIndex % columns
+  const activeValue = values[activeRow][activeCol]
+  const activeRowLabel = tensor.rowLabels?.[activeRow] ?? activeRow
+  const activeColLabel = tensor.columnLabels?.[activeCol] ?? activeCol
+  const activeValText = Number.isFinite(activeValue) ? activeValue.toFixed(3) : 'masked'
+
   const max = tensor.probability ? 1 : Math.max(1e-9, ...values.flat().filter(Number.isFinite).map(Math.abs))
   const cell = Math.min(30, 660 / (rows + columns))
   const amplitude = cell * 1.7
@@ -52,7 +112,27 @@ export default function TensorVolume({ tensor, position, formula }: TensorVolume
             ? `Cell [${hoveredRow}, ${hoveredCol}] = ${hoveredVal}`
             : 'Hover a cell to inspect exact index and value'}
         </span>
-        {formula && <code className="inference-volume-formula">{formula}</code>}
+        <div className="inference-volume-controls">
+          <span
+            className={`inference-wave-badge ${isAnimated ? 'is-live' : 'is-paused'}`}
+            data-wave-row={activeRow}
+            data-wave-col={activeCol}
+          >
+            <span className="inference-wave-dot" aria-hidden="true" />
+            <span>
+              {isAnimated ? 'Wave' : 'Paused'} [{activeRowLabel}, {activeColLabel}] = {activeValText}
+            </span>
+          </span>
+          <button
+            type="button"
+            className="inference-volume-toggle"
+            aria-pressed={isAnimated}
+            onClick={handleToggleAnimated}
+          >
+            {isAnimated ? 'Pause' : 'Animate'}
+          </button>
+          {formula && <code className="inference-volume-formula">{formula}</code>}
+        </div>
       </div>
       <svg
         viewBox={`0 0 ${width} ${height}`}
@@ -61,7 +141,10 @@ export default function TensorVolume({ tensor, position, formula }: TensorVolume
       >
         {cells.map(({ x, y, value }) => {
           const finite = Number.isFinite(value)
-          const z = finite ? (value / max) * amplitude : 0
+          const isWaveCell = x === activeCol && y === activeRow
+          const isWaveAxis = !isWaveCell && (x === activeCol || y === activeRow)
+          const zBase = finite ? (value / max) * amplitude : 0
+          const z = isAnimated && isWaveCell && finite ? zBase * 1.12 : zBase
           const start = project(x, y, 0)
           const right = project(x + 0.84, y, 0)
           const bottom = project(x + 0.84, y + 0.84, 0)
@@ -70,17 +153,50 @@ export default function TensorVolume({ tensor, position, formula }: TensorVolume
           const b = project(x + 0.84, y, z)
           const c = project(x + 0.84, y + 0.84, z)
           const d = project(x, y + 0.84, z)
-          const color = value < 0 ? ['#de9d71', '#b56941', '#8c4528'] : ['#65b6c2', '#318394', '#1c6271']
+          const color =
+            value < 0
+              ? isWaveCell
+                ? ['#f4b58b', '#d97848', '#a34824']
+                : isWaveAxis
+                  ? ['#e7aa80', '#c47145', '#964928']
+                  : ['#de9d71', '#b56941', '#8c4528']
+              : isWaveCell
+                ? ['#8be0ea', '#1fa3b3', '#0e6977']
+                : isWaveAxis
+                  ? ['#75c6d1', '#2c90a1', '#186d7d']
+                  : ['#65b6c2', '#318394', '#1c6271']
           const row = tensor.rowLabels?.[y] ?? y
           const column = tensor.columnLabels?.[x] ?? x
           const isHovered = hovered?.x === x && hovered?.y === y
+          const baseFill = !finite
+            ? isWaveCell
+              ? '#e7d5b5'
+              : isWaveAxis
+                ? '#dde5e9'
+                : '#d3d9de'
+            : isWaveCell
+              ? '#9ee6d4'
+              : isWaveAxis
+                ? '#d2ece6'
+                : y === position
+                  ? '#b8e0d7'
+                  : '#e8f0f3'
+          const baseStroke = isHovered
+            ? '#0a625d'
+            : isWaveCell
+              ? '#0f766e'
+              : isWaveAxis
+                ? '#438d84'
+                : y === position
+                  ? '#367d74'
+                  : '#afc3ce'
           const baseTile = (
             <polygon
               points={`${start} ${right} ${bottom} ${left}`}
-              fill={finite ? (y === position ? '#b8e0d7' : '#e8f0f3') : '#d3d9de'}
+              fill={baseFill}
               fillOpacity={z < 0 ? 0.52 : 1}
-              stroke={isHovered ? '#0a625d' : y === position ? '#367d74' : '#afc3ce'}
-              strokeWidth={isHovered ? '1.5' : '.8'}
+              stroke={baseStroke}
+              strokeWidth={isHovered || isWaveCell ? '1.6' : isWaveAxis ? '1.1' : '.8'}
             />
           )
 
@@ -88,6 +204,8 @@ export default function TensorVolume({ tensor, position, formula }: TensorVolume
             <g
               key={`${y}-${x}`}
               tabIndex={0}
+              className={isWaveCell ? 'is-wave-cell' : isWaveAxis ? 'is-wave-axis' : undefined}
+              data-wave-state={isWaveCell ? 'active' : isWaveAxis ? 'axis' : 'idle'}
               onMouseEnter={() => setHovered({ x, y, value })}
               onFocus={() => setHovered({ x, y, value })}
             >
