@@ -991,7 +991,7 @@ code {
 }
 
 .interactive-stage.is-spatial {
-  background: radial-gradient(ellipse at 50% 44%, #fff 0%, #edf3f6 66%, #e6edf4 100%);
+  background: #f4f7fb;
 }
 
 .tensor-scene-caption {
@@ -1056,6 +1056,27 @@ code {
   gap: 6px;
 }
 
+.tensor-walkthrough-actions {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  min-height: 30px;
+}
+
+.tensor-walkthrough-actions .toolbar-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+  height: 30px;
+  padding: 0 8px;
+  font-size: 11px;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .tensor-step-count {
   font-variant-numeric: tabular-nums;
   color: #4c6474;
@@ -1102,6 +1123,7 @@ code {
   border-left: 1px solid var(--border-subtle);
   height: 100%;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   padding: 16px;
   box-shadow: var(--shadow-sm);
   z-index: 10;
@@ -1111,13 +1133,21 @@ code {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 16px;
+  gap: 8px;
+  min-height: 28px;
+  height: 28px;
+  margin-bottom: 14px;
 }
 
 .panel-header h3 {
   margin: 0;
   font-size: 16px;
   font-weight: 700;
+  line-height: 24px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .btn-close-panel {

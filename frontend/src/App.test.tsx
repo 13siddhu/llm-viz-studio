@@ -17,6 +17,7 @@ vi.mock('./visualization/diagram/Scene3DCanvas', () => ({
       data-follow-camera={String(props.followCamera)}
       data-speed={String(props.playbackSpeed)}
       data-reset-trigger={String(props.resetTrigger ?? 0)}
+      data-focus-trigger={String(props.focusTrigger ?? 0)}
       data-tokens={props.flowTokens?.map((t: any) => t.text).join('|') ?? ''}
     >
       <span data-testid="scene-3d-stage-title">
@@ -264,14 +265,30 @@ describe('unified interactive diagram viewer test', () => {
     expect(scene3d().getAttribute('data-preset')).toBe('3')
     expect(scene3d().getAttribute('data-tokens')).toContain('The|capital|of|France|is')
 
-    // Guided Tour works in 3D mode (starts with 'Start walkthrough' when no node selected)
+    // Guided Tour works in 3D mode with fixed top control bar BEFORE chips, syncing stage + focusTrigger
+    const walkthroughNav = container.querySelector('.tensor-walkthrough')!
+    const navChildren = Array.from(walkthroughNav.children)
+    const actionsIdx = navChildren.findIndex(el => el.classList.contains('tensor-walkthrough-actions'))
+    const chipsIdx = navChildren.findIndex(el => el.classList.contains('tour-phase-chips'))
+    expect(actionsIdx).toBeGreaterThanOrEqual(0)
+    expect(chipsIdx).toBeGreaterThan(actionsIdx)
+
     const button = (name: string) => Array.from(container.querySelectorAll('button'))
       .find(element => element.textContent?.trim() === name)!
+    expect((button('Previous') as HTMLButtonElement).disabled).toBe(true)
+
+    const focusBeforeWalkthrough = Number(scene3d().getAttribute('data-focus-trigger'))
     await act(async () => button('Start walkthrough').click())
     expect(container.querySelector('.tensor-step-count')?.textContent).toMatch(/^1 of /)
     expect(container.querySelector('.contextual-inspector-panel h3')?.textContent).toMatch(/Tokenized/)
+    const focusAfterStart = Number(scene3d().getAttribute('data-focus-trigger'))
+    expect(focusAfterStart).toBeGreaterThan(focusBeforeWalkthrough)
+
     await act(async () => button('Next').click())
     expect(container.querySelector('.tensor-step-count')?.textContent).toMatch(/^2 of /)
+    expect(Number(scene3d().getAttribute('data-focus-trigger'))).toBeGreaterThan(focusAfterStart)
+    const stageAfterWalkthrough = Number(scene3d().getAttribute('data-stage-index'))
+    expect(stageAfterWalkthrough).toBeGreaterThan(0)
 
     // Flow Simulation Bar controls: prompt edit, speed, Play/Pause, Step Next, Follow Camera, Reset
     const simBar = container.querySelector('.flow-sim-bar')!
@@ -285,8 +302,13 @@ describe('unified interactive diagram viewer test', () => {
     await act(async () => {
       container.querySelector<HTMLButtonElement>('button[aria-label="Step Next"]')!.click()
     })
-    expect(scene3d().getAttribute('data-stage-index')).toBe('1')
+    expect(Number(scene3d().getAttribute('data-stage-index'))).toBe(stageAfterWalkthrough + 1)
     expect(container.querySelector('.flow-sim-stage-meta')?.textContent).toBeTruthy()
+
+    // Clicking a flow-sim-chip updates both activeStageIndex and Inspector selection
+    const firstFlowChip = container.querySelectorAll<HTMLButtonElement>('.flow-sim-chip')[0]!
+    await act(async () => firstFlowChip.click())
+    expect(scene3d().getAttribute('data-stage-index')).toBe('0')
 
     const speed2x = Array.from(container.querySelectorAll<HTMLButtonElement>('.flow-sim-speed-btn'))
       .find(b => b.textContent === '2×')!

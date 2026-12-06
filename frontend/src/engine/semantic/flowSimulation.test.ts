@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { parseConfig } from '../spec'
 import { buildSemanticTree } from './tree'
 import { computeDiagramLayout } from './layout'
+import { visibleTensorNodes } from './tensorScene'
 import type { DetailPreset, WorkspaceState } from './types'
 import {
   tokenizePrompt,
@@ -9,7 +10,9 @@ import {
   resolveEffectivePrompt,
   buildVisionPatches,
   buildFlowTimeline,
+  findFlowStageIndexForNode,
   DEFAULT_FLOW_PROMPT,
+  type FlowAnimationKind,
 } from './flowSimulation'
 
 function makeState(preset: DetailPreset, selectedLayer = 0, selectedVisionLayer = 0): WorkspaceState {
@@ -703,6 +706,100 @@ describe('Interactive Token & Vision Flow Simulation Engine', () => {
         selectedVisionLayer: 0,
       })
       expect(clearedStages).toEqual(defaultStages)
+    })
+
+    it('assigns valid FlowAnimationKind to every stage and maps every Inspector walkthrough node via findFlowStageIndexForNode', () => {
+      const validKinds = new Set<FlowAnimationKind>([
+        'tokens',
+        'embed',
+        'patchify',
+        'norm',
+        'qkv',
+        'rope',
+        'softmax',
+        'swiglu',
+        'moe',
+        'merger',
+        'residual',
+        'logits',
+      ])
+
+      const cases = [
+        { spec: qwen3Spec, layer: 0, vLayer: 0 },
+        { spec: deepseekMoeSpec, layer: 4, vLayer: 0 },
+        { spec: vitSpec, layer: 0, vLayer: 0 },
+        { spec: qwen25VlSpec, layer: 0, vLayer: 0 },
+        { spec: mllamaSpec, layer: 3, vLayer: 0 },
+      ]
+
+      for (const { spec, layer, vLayer } of cases) {
+        for (const preset of [1, 2, 3] as DetailPreset[]) {
+          const tree = buildSemanticTree(spec, [], layer, vLayer)
+          const layout = computeDiagramLayout(tree, spec, makeState(preset, layer, vLayer))
+          const timeline = buildFlowTimeline(spec, tree, layout, {
+            prompt: DEFAULT_FLOW_PROMPT,
+            preset,
+            selectedLayer: layer,
+            selectedVisionLayer: vLayer,
+            imagePreset: 'native',
+          })
+
+          for (const stage of timeline) {
+            expect(validKinds.has(stage.animationKind)).toBe(true)
+          }
+
+          for (const node of visibleTensorNodes(layout)) {
+            const idx = findFlowStageIndexForNode(timeline, node.id)
+            expect(idx).toBeGreaterThanOrEqual(0)
+            expect(idx).toBeLessThan(timeline.length)
+          }
+        }
+      }
+
+      // Exact + fallback mapping checks on LLM preset 3
+      const qTree = buildSemanticTree(qwen3Spec, [], 0, 0)
+      const qLayout = computeDiagramLayout(qTree, qwen3Spec, makeState(3, 0, 0))
+      const qTimeline = buildFlowTimeline(qwen3Spec, qTree, qLayout, {
+        prompt: DEFAULT_FLOW_PROMPT,
+        preset: 3,
+        selectedLayer: 0,
+        selectedVisionLayer: 0,
+      })
+
+      expect(qTimeline[findFlowStageIndexForNode(qTimeline, 'tokens_io')].animationKind).toBe('tokens')
+      expect(qTimeline[findFlowStageIndexForNode(qTimeline, 'embed_tokens')].animationKind).toBe('embed')
+      expect(qTimeline[findFlowStageIndexForNode(qTimeline, 'layer_0_norm1')].animationKind).toBe('norm')
+      expect(qTimeline[findFlowStageIndexForNode(qTimeline, 'layer_0_q_proj')].animationKind).toBe('qkv')
+      expect(qTimeline[findFlowStageIndexForNode(qTimeline, 'layer_0_rope')].animationKind).toBe('rope')
+      expect(qTimeline[findFlowStageIndexForNode(qTimeline, 'layer_0_softmax')].animationKind).toBe('softmax')
+      expect(qTimeline[findFlowStageIndexForNode(qTimeline, 'layer_0_gate_proj')].animationKind).toBe('swiglu')
+      expect(qTimeline[findFlowStageIndexForNode(qTimeline, 'layer_0_res1')].animationKind).toBe('residual')
+      expect(qTimeline[findFlowStageIndexForNode(qTimeline, 'lm_head')].animationKind).toBe('logits')
+      expect(findFlowStageIndexForNode(qTimeline, null)).toBe(-1)
+      expect(findFlowStageIndexForNode(qTimeline, 'nonexistent_node_xyz')).toBe(-1)
+
+      // MoE & VLM merger animationKinds
+      const mTree = buildSemanticTree(deepseekMoeSpec, [], 4, 0)
+      const mLayout = computeDiagramLayout(mTree, deepseekMoeSpec, makeState(2, 4, 0))
+      const mTimeline = buildFlowTimeline(deepseekMoeSpec, mTree, mLayout, {
+        prompt: DEFAULT_FLOW_PROMPT,
+        preset: 2,
+        selectedLayer: 4,
+        selectedVisionLayer: 0,
+      })
+      expect(mTimeline[findFlowStageIndexForNode(mTimeline, 'layer_4_router')].animationKind).toBe('moe')
+
+      const vTree = buildSemanticTree(qwen25VlSpec, [], 0, 0)
+      const vLayout = computeDiagramLayout(vTree, qwen25VlSpec, makeState(2, 0, 0))
+      const vTimeline = buildFlowTimeline(qwen25VlSpec, vTree, vLayout, {
+        prompt: DEFAULT_FLOW_PROMPT,
+        preset: 2,
+        selectedLayer: 0,
+        selectedVisionLayer: 0,
+        imagePreset: 'native',
+      })
+      expect(vTimeline[findFlowStageIndexForNode(vTimeline, 'vision_patch_embed')].animationKind).toBe('patchify')
+      expect(vTimeline[findFlowStageIndexForNode(vTimeline, 'vision_projector')].animationKind).toBe('merger')
     })
   })
 })

@@ -6,6 +6,7 @@ import type { DetailPreset, DiagramLayout, LayoutedNode } from '../../engine/sem
 import {
   DEFAULT_FLOW_PROMPT,
   tokenizePrompt,
+  type FlowAnimationKind,
   type FlowStage,
   type FlowToken,
   type VisionPatchGrid,
@@ -57,6 +58,7 @@ export interface Scene3DCanvasProps {
   followCamera: boolean
   playbackSpeed: number
   resetTrigger?: number
+  focusTrigger?: number
   onRegisterCapturePng?: (fn: (() => Promise<Blob | null>) | null) => void
 }
 
@@ -313,6 +315,7 @@ export function Scene3DCanvas({
   followCamera,
   playbackSpeed,
   resetTrigger = 0,
+  focusTrigger = 0,
   onRegisterCapturePng,
 }: Scene3DCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -372,7 +375,12 @@ export function Scene3DCanvas({
   const prevFollowCameraRef = useRef(followCamera)
 
   const nodePositionsRef = useRef<Map<string, THREE.Vector3>>(new Map())
+  const nodeDimsRef = useRef<Map<string, { width: number; height: number; depth: number }>>(new Map())
   const handlesRef = useRef<SceneModelAnimHandle[]>([])
+  const focusTriggerRef = useRef(focusTrigger)
+  focusTriggerRef.current = focusTrigger
+  const prevFocusTriggerRef = useRef(focusTrigger)
+  const prevResetTriggerRef = useRef(resetTrigger)
 
   // Normalized token display list (consistent with flowSimulation DEFAULT_FLOW_PROMPT fallback)
   const displayTokens: TokenDisplayItem[] = useMemo(() => {
@@ -404,37 +412,56 @@ export function Scene3DCanvas({
   const displayVisionGridRef = useRef(displayVisionGrid)
   displayVisionGridRef.current = displayVisionGrid
 
-  // Compute target camera goal when activeStage changes or followCamera toggles on
-  const focusCameraOnTargetIds = useCallback((targetIds: string[], immediate = false) => {
-    const camState = cameraRefs.current
-    if (!camState.camera || !camState.controls) return
-    const pts: THREE.Vector3[] = []
-    for (const id of targetIds) {
-      const p = nodePositionsRef.current.get(id)
-      if (p) pts.push(p)
-    }
-    if (pts.length === 0) return
-    const center = new THREE.Vector3()
-    for (const p of pts) center.add(p)
-    center.divideScalar(pts.length)
+  // Compute target camera goal above and zoomed into target working block(s)
+  const focusCameraOnTargetIds = useCallback(
+    (targetIds: string[], opts?: { immediate?: boolean; zoomClose?: boolean }) => {
+      const camState = cameraRefs.current
+      if (!camState.camera || !camState.controls) return
+      const box = new THREE.Box3()
+      let found = 0
+      for (const id of targetIds) {
+        const p = nodePositionsRef.current.get(id)
+        if (!p) continue
+        found += 1
+        const d = nodeDimsRef.current.get(id) ?? { width: 5, height: 2, depth: 3 }
+        const half = new THREE.Vector3(d.width * 0.5, d.height * 0.5, d.depth * 0.5)
+        box.expandByPoint(p.clone().sub(half))
+        box.expandByPoint(p.clone().add(half))
+      }
+      if (found === 0 || box.isEmpty()) return
+      const center = new THREE.Vector3()
+      const boxSize = new THREE.Vector3()
+      box.getCenter(center)
+      box.getSize(boxSize)
 
-    const offset = new THREE.Vector3(14, 7.5, 24)
-    const goalPos = center.clone().add(offset)
-    if (immediate) {
-      camState.camera.position.copy(goalPos)
-      camState.controls.target.copy(center)
-      camState.controls.update()
-      camState.lerpTargetPos = null
-      camState.lerpTargetLook = null
-    } else {
-      camState.lerpTargetLook = center
-      camState.lerpTargetPos = goalPos
-    }
-  }, [])
+      const radius = Math.max(3.2, boxSize.length() * 0.5)
+      const dist = opts?.zoomClose
+        ? Math.max(10.5, Math.min(26, radius * 1.65))
+        : Math.max(15, Math.min(34, radius * 2.15))
+      // Elevated overhead 3/4 framing above the active working block
+      const offset = new THREE.Vector3(dist * 0.52, dist * 0.78, dist * 0.88)
+      const goalPos = center.clone().add(offset)
+      if (opts?.immediate) {
+        camState.camera.position.copy(goalPos)
+        camState.controls.target.copy(center)
+        camState.controls.update()
+        camState.lerpTargetPos = null
+        camState.lerpTargetLook = null
+      } else {
+        camState.lerpTargetLook = center
+        camState.lerpTargetPos = goalPos
+      }
+    },
+    [],
+  )
 
   // Trigger camera reset when resetTrigger increments (works even when followCamera is disabled)
   useEffect(() => {
-    if (resetTrigger === 0) return
+    if (resetTrigger === 0 || resetTrigger === prevResetTriggerRef.current) {
+      prevResetTriggerRef.current = resetTrigger
+      return
+    }
+    prevResetTriggerRef.current = resetTrigger
     const camState = cameraRefs.current
     camState.userOverrideUntil = 0
     camState.forceLerp = true
@@ -462,9 +489,30 @@ export function Scene3DCanvas({
       return
     }
     if (activeStage?.targetNodeIds?.length) {
-      focusCameraOnTargetIds(activeStage.targetNodeIds)
+      focusCameraOnTargetIds(activeStage.targetNodeIds, { zoomClose: true })
     }
   }, [followCamera, activeStage, focusCameraOnTargetIds])
+
+  // Explicit walkthrough focus bump (Start / Next / Prev / Chip click): only runs when focusTrigger increments
+  useEffect(() => {
+    if (focusTrigger === 0 || focusTrigger === prevFocusTriggerRef.current) {
+      prevFocusTriggerRef.current = focusTrigger
+      return
+    }
+    prevFocusTriggerRef.current = focusTrigger
+    const camState = cameraRefs.current
+    camState.userOverrideUntil = 0
+    camState.forceLerp = true
+    const targets =
+      selectedNodeId && nodePositionsRef.current.has(selectedNodeId)
+        ? [selectedNodeId]
+        : activeStage?.targetNodeIds?.length
+          ? activeStage.targetNodeIds
+          : []
+    if (targets.length > 0) {
+      focusCameraOnTargetIds(targets, { zoomClose: true })
+    }
+  }, [focusTrigger, activeStage, selectedNodeId, focusCameraOnTargetIds])
 
   const defaultAttentionByStream = useMemo(() => {
     const map: Partial<Record<StreamKind, FlowStage['attentionMatrix']>> = {}
@@ -546,16 +594,16 @@ export function Scene3DCanvas({
     const initH = Math.max(260, Math.floor(rect.height))
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
     renderer.setSize(initW, initH)
-    renderer.setClearColor('#080d18', 1)
+    renderer.setClearColor('#f4f7fb', 1)
     renderer.toneMapping = THREE.ACESFilmicToneMapping
-    renderer.toneMappingExposure = 1.15
+    renderer.toneMappingExposure = 1.06
     renderer.domElement.style.display = 'block'
     renderer.domElement.style.width = '100%'
     renderer.domElement.style.height = '100%'
     container.appendChild(renderer.domElement)
 
     const scene = new THREE.Scene()
-    scene.fog = new THREE.FogExp2('#080d18', 0.0042)
+    scene.fog = new THREE.FogExp2('#f4f7fb', 0.0024)
 
     const camera = new THREE.PerspectiveCamera(42, initW / initH, 0.1, 800)
     const controls = new OrbitControls(camera, renderer.domElement)
@@ -591,14 +639,14 @@ export function Scene3DCanvas({
     renderer.domElement.addEventListener('webglcontextrestored', onContextRestored)
     setContextLost(false)
 
-    // Studio Lighting
-    const ambient = new THREE.AmbientLight('#dbeafe', 0.85)
-    const hemi = new THREE.HemisphereLight('#e0f2fe', '#0f172a', 0.75)
-    const keyLight = new THREE.DirectionalLight('#ffffff', 1.35)
+    // Bright 3-Point Studio Lighting for Light 3D Scene
+    const ambient = new THREE.AmbientLight('#ffffff', 1.15)
+    const hemi = new THREE.HemisphereLight('#ffffff', '#cbd5e1', 0.95)
+    const keyLight = new THREE.DirectionalLight('#ffffff', 1.25)
     keyLight.position.set(28, 44, 38)
-    const fillLight = new THREE.DirectionalLight('#93c5fd', 0.55)
+    const fillLight = new THREE.DirectionalLight('#e0f2fe', 0.55)
     fillLight.position.set(-32, -16, 26)
-    const rimLight = new THREE.DirectionalLight('#c084fc', 0.4)
+    const rimLight = new THREE.DirectionalLight('#ede9fe', 0.45)
     rimLight.position.set(0, 18, -36)
     scene.add(ambient, hemi, keyLight, fillLight, rimLight)
 
@@ -606,6 +654,7 @@ export function Scene3DCanvas({
     const handles: SceneModelAnimHandle[] = []
     const interactiveMeshes: THREE.Object3D[] = []
     const nodePositions = new Map<string, THREE.Vector3>()
+    const nodeDims = new Map<string, { width: number; height: number; depth: number }>()
     const floatingLabels: FloatingLabelEntry[] = []
 
     // Subtle architectural reference grid beneath the model
@@ -627,6 +676,7 @@ export function Scene3DCanvas({
       const dims = resolveBlockDimensions(node, spec, preset)
       const pos = toWorldPos(node, layout, dims.zOffset)
       nodePositions.set(node.id, pos)
+      nodeDims.set(node.id, dims)
 
       let handle: SceneModelAnimHandle
       const kind = node.kind
@@ -858,12 +908,12 @@ export function Scene3DCanvas({
     for (const edge of layout.spineEdges ?? []) {
       const a = nodePositions.get(edge.fromId)
       const b = nodePositions.get(edge.toId)
-      if (a && b) addConduit(edge.fromId, edge.toId, a, b, '#38bdf8', 0.085, 0, 0, 2)
+      if (a && b) addConduit(edge.fromId, edge.toId, a, b, '#0284c7', 0.09, 0, 0, 3)
     }
     for (const edge of layout.internalEdges ?? []) {
       const a = nodePositions.get(edge.fromId)
       const b = nodePositions.get(edge.toId)
-      if (a && b) addConduit(edge.fromId, edge.toId, a, b, '#a78bfa', 0.06, 0, 0.2, 1)
+      if (a && b) addConduit(edge.fromId, edge.toId, a, b, '#7c3aed', 0.062, 0, 0.2, 2)
     }
     for (const inset of layout.magnifiedInsets ?? []) {
       const src = nodePositions.get(inset.sourceNodeId)
@@ -871,7 +921,7 @@ export function Scene3DCanvas({
       const inputs = inset.children.filter(ch => !inset.edges.some(e => e.toId === ch.id))
       for (const ch of inputs) {
         const dst = nodePositions.get(ch.id)
-        if (dst) addConduit(inset.sourceNodeId, ch.id, src, dst, '#60a5fa', 0.055, 0, 0.35, 1)
+        if (dst) addConduit(inset.sourceNodeId, ch.id, src, dst, '#2563eb', 0.055, 0, 0.35, 2)
       }
     }
     for (const rail of layout.residualRails) {
@@ -886,10 +936,10 @@ export function Scene3DCanvas({
         -0.8,
       )
       const railOffsetX = (rail.railX - rail.startCx) * WORLD_SCALE
-      addConduit('residual', 'residual_add', start, end, '#34d399', 0.075, railOffsetX, -0.9, 2)
+      addConduit('residual', 'residual_add', start, end, '#059669', 0.08, railOffsetX, -0.9, 3)
     }
 
-    // Subtle ground grid beneath the entire network
+    // Crisp light studio ground grid beneath the entire network
     const center = new THREE.Vector3()
     const size = new THREE.Vector3()
     if (!boxBounds.isEmpty()) {
@@ -897,7 +947,7 @@ export function Scene3DCanvas({
       boxBounds.getSize(size)
     }
     const gridSpan = Math.max(48, Math.ceil(Math.max(size.x, size.y) * 1.4))
-    const gridHelper = new THREE.GridHelper(gridSpan, 24, '#1e3a5f', '#111c33')
+    const gridHelper = new THREE.GridHelper(gridSpan, 24, '#cbd5e1', '#e2e8f0')
     reg.trackGeo(gridHelper.geometry)
     if (Array.isArray(gridHelper.material)) {
       gridHelper.material.forEach(m => reg.trackMat(m))
@@ -907,10 +957,10 @@ export function Scene3DCanvas({
     gridHelper.position.set(center.x, boxBounds.isEmpty() ? -12 : boxBounds.min.y - 4.5, center.z)
     scene.add(gridHelper)
 
-    // Initial Camera Framing
+    // Initial Camera Framing (above & centered)
     const fitDist = Math.max(24, Math.max(size.x, size.y) * 0.92)
     const defaultTarget = center.clone()
-    const defaultPos = center.clone().add(new THREE.Vector3(fitDist * 0.56, fitDist * 0.22, fitDist * 0.84))
+    const defaultPos = center.clone().add(new THREE.Vector3(fitDist * 0.56, fitDist * 0.34, fitDist * 0.84))
     camera.position.copy(defaultPos)
     controls.target.copy(defaultTarget)
     controls.update()
@@ -920,6 +970,7 @@ export function Scene3DCanvas({
     cameraRefs.current.defaultPos = defaultPos
     cameraRefs.current.defaultTarget = defaultTarget
     nodePositionsRef.current = nodePositions
+    nodeDimsRef.current = nodeDims
     handlesRef.current = handles
 
     // Raycaster & Pointer Interaction
@@ -1127,24 +1178,34 @@ export function Scene3DCanvas({
       const stageTargetSet = new Set(curStage?.targetNodeIds ?? [])
       const flowFromSet = new Set(curStage?.edgeFlowFromIds ?? [])
       const flowToSet = new Set(curStage?.edgeFlowToIds ?? [])
+      const animKind: FlowAnimationKind | undefined = curStage?.animationKind
+      const hasSpotlight = Boolean(curSelected) || playing || focusTriggerRef.current > 0 || stageTargetSet.size > 0
 
-      // Animate procedural 3D models, toggle Preset 3 callipers, & highlight active/selected nodes
+      // Animate procedural 3D models, toggle Preset 3 callipers, spotlight active & dim distant blocks
       for (const h of handles) {
         const isStageActive = stageTargetSet.has(h.nodeId)
         const isSelected = curSelected === h.nodeId
+        const isConnected = flowFromSet.has(h.nodeId) || flowToSet.has(h.nodeId)
         if (h.callipersGroup) {
           h.callipersGroup.visible = isSelected || isStageActive
         }
         if (h.update) {
-          h.update(elapsed, speed, isStageActive || isSelected, (elapsed % 2) / 2)
+          h.update(elapsed, speed, isStageActive || isSelected, animKind)
+        }
+        const dimFactor = !hasSpotlight || isSelected || isStageActive || isConnected ? 1.0 : 0.52
+        if (h.dimmableMaterials) {
+          for (const entry of h.dimmableMaterials) {
+            const mat = entry.mat as THREE.Material & { opacity: number }
+            mat.opacity = entry.baseOpacity * dimFactor
+          }
         }
         for (const mat of h.highlightMaterials) {
           if (isSelected) {
-            mat.emissiveIntensity = 0.85 + 0.35 * Math.sin(elapsed * 5)
+            mat.emissiveIntensity = 0.42 + 0.22 * Math.sin(elapsed * 5)
           } else if (isStageActive) {
-            mat.emissiveIntensity = 0.65 + 0.3 * Math.sin(elapsed * 4)
+            mat.emissiveIntensity = 0.32 + 0.18 * Math.sin(elapsed * 4)
           } else {
-            mat.emissiveIntensity = 0.2
+            mat.emissiveIntensity = 0.08
           }
         }
       }
@@ -1155,20 +1216,21 @@ export function Scene3DCanvas({
           stageTargetSet.has(c.fromId) ||
           stageTargetSet.has(c.toId) ||
           flowFromSet.has(c.fromId) ||
-          flowToSet.has(c.toId)
-        c.material.emissiveIntensity = isHot ? 0.95 : 0.22
-        c.material.opacity = isHot ? 0.95 : 0.48
-        const rate = isHot ? 0.55 * Math.max(0.5, speed) : 0.16 * Math.max(0.35, speed)
+          flowToSet.has(c.toId) ||
+          (animKind === 'residual' && c.fromId === 'residual')
+        c.material.emissiveIntensity = isHot ? 0.65 : 0.12
+        c.material.opacity = isHot ? 0.95 : 0.38
+        const rate = isHot ? 0.65 * Math.max(0.5, speed) : 0.18 * Math.max(0.35, speed)
         for (const p of c.packets) {
           const t = (elapsed * rate + p.offset) % 1
           c.curve.getPointAt(t, p.mesh.position)
-          const s = isHot ? 1.35 : 0.72
+          const s = isHot ? 1.25 : 0.68
           p.mesh.scale.setScalar(s)
           p.mesh.visible = isHot || playing
         }
       }
 
-      // Smoothly lerp camera when followCamera is enabled or forceLerp (Reset) is active
+      // Smoothly lerp camera when followCamera is enabled or forceLerp (Reset / Walkthrough Next) is active
       const camState = cameraRefs.current
       if (
         (camFollow || camState.forceLerp) &&
@@ -1177,8 +1239,8 @@ export function Scene3DCanvas({
         camState.lerpTargetLook &&
         camState.lerpTargetPos
       ) {
-        controls.target.lerp(camState.lerpTargetLook, 0.06)
-        camera.position.lerp(camState.lerpTargetPos, 0.045)
+        controls.target.lerp(camState.lerpTargetLook, 0.085)
+        camera.position.lerp(camState.lerpTargetPos, 0.07)
         if (camera.position.distanceTo(camState.lerpTargetPos) < 0.25) {
           camState.lerpTargetPos = null
           camState.lerpTargetLook = null
@@ -1298,16 +1360,16 @@ export function Scene3DCanvas({
           alignItems: 'center',
           justifyContent: 'center',
           height: '100%',
-          minHeight: 340,
+          minHeight: 320,
           padding: 32,
-          background: '#0b101b',
-          color: '#e2e8f0',
+          background: '#f4f7fb',
+          color: '#0f172a',
           borderRadius: 8,
           textAlign: 'center',
         }}
       >
         <h3 style={{ margin: '0 0 8px', fontSize: 16 }}>WebGL2 3D Context Unavailable</h3>
-        <p style={{ margin: 0, maxWidth: 460, fontSize: 13, color: '#94a3b8' }}>
+        <p style={{ margin: 0, maxWidth: 460, fontSize: 13, color: '#475569' }}>
           This browser or headless environment does not expose a WebGL/WebGL2 context. Switch to 2D mode or use Export 3D SVG to inspect the architecture.
         </p>
       </div>
@@ -1323,7 +1385,7 @@ export function Scene3DCanvas({
         height: '100%',
         minHeight: 320,
         overflow: 'hidden',
-        background: '#080d18',
+        background: '#f4f7fb',
       }}
     >
       <div ref={containerRef} className="scene3d-webgl-mount" style={{ width: '100%', height: '100%' }} />
@@ -1341,7 +1403,7 @@ export function Scene3DCanvas({
         }}
       />
 
-      {/* Active Flow Stage Telemetry HUD */}
+      {/* Active Flow Stage Telemetry HUD (Light Frosted Glass) */}
       {activeStage && (
         <div
           ref={stageHudRef}
@@ -1353,10 +1415,11 @@ export function Scene3DCanvas({
             maxWidth: 410,
             padding: '10px 14px',
             borderRadius: 10,
-            background: 'rgba(15, 23, 42, 0.84)',
-            border: '1px solid rgba(56, 189, 248, 0.35)',
+            background: 'rgba(255, 255, 255, 0.94)',
+            border: '1px solid #cbd5e1',
+            boxShadow: '0 8px 20px rgba(15, 23, 42, 0.08)',
             backdropFilter: 'blur(8px)',
-            color: '#f1f5f9',
+            color: '#0f172a',
             pointerEvents: 'none',
             fontSize: 12,
             zIndex: 10,
@@ -1371,20 +1434,20 @@ export function Scene3DCanvas({
                 fontWeight: 700,
                 letterSpacing: '0.04em',
                 textTransform: 'uppercase',
-                background: 'rgba(56, 189, 248, 0.18)',
-                color: '#7dd3fc',
+                background: '#e0f2fe',
+                color: '#0369a1',
               }}
             >
               {activeStage.role}
             </span>
-            <strong style={{ fontSize: 13 }}>{activeStage.title}</strong>
+            <strong style={{ fontSize: 13, color: '#0f172a' }}>{activeStage.title}</strong>
           </div>
-          <div style={{ color: '#94a3b8', marginBottom: 4 }}>{activeStage.subtitle}</div>
+          <div style={{ color: '#475569', marginBottom: 4 }}>{activeStage.subtitle}</div>
           <div
             style={{
               fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
               fontSize: 11,
-              color: '#a7f3d0',
+              color: '#047857',
               marginBottom: 2,
             }}
           >
@@ -1394,13 +1457,58 @@ export function Scene3DCanvas({
             style={{
               fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
               fontSize: 11,
-              color: '#cbd5e1',
+              color: '#334155',
             }}
           >
             Shape: {activeStage.tensorShape}
           </div>
         </div>
       )}
+
+      {/* Compact Light Studio Role Legend */}
+      <div
+        className="scene3d-legend"
+        style={{
+          position: 'absolute',
+          bottom: 12,
+          left: 12,
+          display: 'flex',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: '6px 12px',
+          padding: '6px 12px',
+          borderRadius: 8,
+          background: 'rgba(255, 255, 255, 0.92)',
+          border: '1px solid #cbd5e1',
+          boxShadow: '0 4px 12px rgba(15, 23, 42, 0.06)',
+          color: '#334155',
+          fontSize: 11,
+          fontWeight: 600,
+          pointerEvents: 'none',
+          zIndex: 8,
+        }}
+      >
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+          <i style={{ width: 9, height: 9, borderRadius: 2, background: '#6f84dc', display: 'inline-block' }} />
+          Weights
+        </span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+          <i style={{ width: 9, height: 9, borderRadius: 2, background: '#43b597', display: 'inline-block' }} />
+          Activations
+        </span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+          <i style={{ width: 9, height: 9, borderRadius: 2, background: '#e5a44d', display: 'inline-block' }} />
+          Norm / Softmax
+        </span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+          <i style={{ width: 9, height: 9, borderRadius: 2, background: '#9b72d6', display: 'inline-block' }} />
+          Vision / RoPE
+        </span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+          <i style={{ width: 9, height: 9, borderRadius: 2, background: '#d4669c', display: 'inline-block' }} />
+          Adapter
+        </span>
+      </div>
 
       {/* WebGL Context Loss Recovery Overlay */}
       {contextLost && (
@@ -1415,20 +1523,20 @@ export function Scene3DCanvas({
             alignItems: 'center',
             justifyContent: 'center',
             padding: 24,
-            background: 'rgba(8, 13, 24, 0.92)',
-            color: '#e2e8f0',
+            background: 'rgba(244, 247, 251, 0.94)',
+            color: '#0f172a',
             textAlign: 'center',
             zIndex: 40,
           }}
         >
           <strong style={{ fontSize: 15, marginBottom: 6 }}>WebGL Context Interrupted</strong>
-          <span style={{ fontSize: 12.5, color: '#94a3b8', maxWidth: 420 }}>
+          <span style={{ fontSize: 12.5, color: '#475569', maxWidth: 420 }}>
             The GPU context was temporarily lost. Waiting for automatic restoration, or switch to 2D view.
           </span>
         </div>
       )}
 
-      {/* Raycast Hover Tooltip */}
+      {/* Raycast Hover Tooltip (Solid White High-Contrast Panel) */}
       {tooltip && (
         <div
           className="scene3d-tooltip"
@@ -1439,23 +1547,23 @@ export function Scene3DCanvas({
             width: 284,
             padding: '10px 12px',
             borderRadius: 8,
-            background: '#090e1a',
-            border: '1px solid rgba(148, 163, 184, 0.45)',
-            boxShadow: '0 10px 24px rgba(0, 0, 0, 0.65)',
-            color: '#f8fafc',
+            background: '#ffffff',
+            border: '1px solid #cbd5e1',
+            boxShadow: '0 12px 28px rgba(15, 23, 42, 0.16)',
+            color: '#0f172a',
             pointerEvents: 'none',
             fontSize: 12,
             zIndex: 30,
           }}
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginBottom: 4 }}>
-            <strong style={{ fontSize: 12.5 }}>{tooltip.label}</strong>
-            <span style={{ fontSize: 10, color: '#7dd3fc', fontWeight: 700 }}>{tooltip.role}</span>
+            <strong style={{ fontSize: 12.5, color: '#0f172a' }}>{tooltip.label}</strong>
+            <span style={{ fontSize: 10, color: '#0369a1', fontWeight: 700 }}>{tooltip.role}</span>
           </div>
-          <div style={{ fontFamily: 'ui-monospace, monospace', fontSize: 11, color: '#a7f3d0', marginBottom: 3 }}>
+          <div style={{ fontFamily: 'ui-monospace, monospace', fontSize: 11, color: '#047857', fontWeight: 600, marginBottom: 3 }}>
             {tooltip.shape}
           </div>
-          <div style={{ fontSize: 11, color: '#cbd5e1', marginBottom: tooltip.cellProvenance || tooltip.formula ? 4 : 0 }}>
+          <div style={{ fontSize: 11, color: '#334155', marginBottom: tooltip.cellProvenance || tooltip.formula ? 4 : 0 }}>
             Flow: {tooltip.dataflow}
             {tooltip.params ? ` | ${tooltip.params} params` : ''}
           </div>
@@ -1463,20 +1571,21 @@ export function Scene3DCanvas({
             <div
               className="scene3d-cell-provenance"
               style={{
-                borderTop: '1px solid rgba(56, 189, 248, 0.28)',
+                borderTop: '1px solid #e2e8f0',
                 paddingTop: 5,
                 marginTop: 4,
                 marginBottom: tooltip.formula ? 4 : 0,
               }}
             >
-              <div style={{ fontFamily: 'ui-monospace, monospace', fontSize: 11, color: '#e0f2fe', fontWeight: 600 }}>
+              <div style={{ fontFamily: 'ui-monospace, monospace', fontSize: 11, color: '#0f172a', fontWeight: 600 }}>
                 {tooltip.cellProvenance.pair}
               </div>
               <div
                 style={{
                   fontFamily: 'ui-monospace, monospace',
                   fontSize: 10.5,
-                  color: tooltip.cellProvenance.isMasked ? '#fca5a5' : '#6ee7b7',
+                  color: tooltip.cellProvenance.isMasked ? '#b91c1c' : '#047857',
+                  fontWeight: 600,
                 }}
               >
                 {tooltip.cellProvenance.status}
@@ -1484,14 +1593,14 @@ export function Scene3DCanvas({
             </div>
           )}
           {tooltip.formula && (
-            <div style={{ fontFamily: 'ui-monospace, monospace', fontSize: 10.5, color: '#fde68a', borderTop: '1px solid rgba(148,163,184,0.2)', paddingTop: 4 }}>
+            <div style={{ fontFamily: 'ui-monospace, monospace', fontSize: 10.5, color: '#b45309', borderTop: '1px solid #e2e8f0', paddingTop: 4 }}>
               {tooltip.formula}
             </div>
           )}
         </div>
       )}
 
-      {/* Compact inline styles for HUD chips */}
+      {/* Compact inline styles for light-studio HUD chips */}
       <style>{`
         .scene3d-hud-chip {
           position: absolute;
@@ -1502,9 +1611,10 @@ export function Scene3DCanvas({
           gap: 6px;
           padding: 3px 8px;
           border-radius: 5px;
-          background: rgba(15, 23, 42, 0.78);
-          border: 1px solid rgba(148, 163, 184, 0.32);
-          color: #e2e8f0;
+          background: rgba(255, 255, 255, 0.94);
+          border: 1px solid #cbd5e1;
+          box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
+          color: #0f172a;
           font-size: 11px;
           font-weight: 600;
           white-space: nowrap;
@@ -1512,20 +1622,25 @@ export function Scene3DCanvas({
           transition: border-color 0.15s ease, background 0.15s ease;
         }
         .scene3d-hud-chip.is-active {
-          border-color: rgba(56, 189, 248, 0.85);
-          background: rgba(14, 116, 144, 0.85);
-          color: #ffffff;
+          border-color: #0284c7;
+          background: #e0f2fe;
+          color: #0c4a6e;
         }
         .scene3d-hud-chip.is-selected {
-          border-color: rgba(251, 191, 36, 0.95);
-          background: rgba(120, 53, 15, 0.88);
-          color: #fef3c7;
+          border-color: #d97706;
+          background: #fef3c7;
+          color: #78350f;
         }
         .scene3d-hud-dim {
           font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
           font-size: 10px;
-          color: #93c5fd;
-          font-weight: 500;
+          color: #0369a1;
+          font-weight: 600;
+        }
+        @media (max-width: 600px) {
+          .scene3d-legend {
+            display: none;
+          }
         }
       `}</style>
     </div>

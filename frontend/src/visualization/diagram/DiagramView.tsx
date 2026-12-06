@@ -18,6 +18,7 @@ import {
   DEFAULT_FLOW_PROMPT,
   buildFlowTimeline,
   buildVisionPatches,
+  findFlowStageIndexForNode,
   tokenizeEffectivePrompt,
   type ImagePreset,
 } from '../../engine/semantic/flowSimulation'
@@ -246,6 +247,7 @@ export default function DiagramView({ model }: { model: string }) {
   const [followCamera, setFollowCamera] = useState(true)
   const [playbackSpeed, setPlaybackSpeed] = useState<0.5 | 1 | 2>(1)
   const [reset3dTrigger, setReset3dTrigger] = useState(0)
+  const [focusStageTrigger, setFocusStageTrigger] = useState(0)
   const [flowBarCollapsed, setFlowBarCollapsed] = useState(false)
   const capture3dPngRef = useRef<(() => Promise<Blob | null>) | null>(null)
   const handleRegisterCapturePng = useCallback((fn: (() => Promise<Blob | null>) | null) => {
@@ -538,8 +540,11 @@ export default function DiagramView({ model }: { model: string }) {
         const match = st.targetNodeIds.find(id => layout.allNodes.has(id))
         if (match) setSelectedNodeId(match)
       }
+      if (followCamera) {
+        setFocusStageTrigger(n => n + 1)
+      }
     },
-    [flowTimeline, layout]
+    [flowTimeline, layout, followCamera]
   )
 
   useEffect(() => {
@@ -573,18 +578,28 @@ export default function DiagramView({ model }: { model: string }) {
     setTy(el.clientHeight / 2 - y * targetScale)
   }, [spatial])
 
-  const selectTourNode = useCallback((node: LayoutedNode) => {
-    setSelectedNodeId(node.id)
-    setShowInspector(true)
-    if (!spatial) {
+  const selectTourNode = useCallback(
+    (node: LayoutedNode) => {
+      setSelectedNodeId(node.id)
+      setShowInspector(true)
+      if (spatial) {
+        setIsFlowPlaying(false)
+        const matchedIdx = findFlowStageIndexForNode(flowTimeline, node.id)
+        if (matchedIdx >= 0) {
+          setActiveStageIndex(matchedIdx)
+        }
+        setFocusStageTrigger(n => n + 1)
+        return
+      }
       const el = stage.current
       if (el && el.clientWidth && el.clientHeight) {
         const curScale = scaleRef.current
         setTx(el.clientWidth / 2 - node.cx * curScale)
         setTy(el.clientHeight / 2 - (node.topY + node.height / 2) * curScale)
       }
-    }
-  }, [spatial])
+    },
+    [spatial, flowTimeline]
+  )
 
   const moveWalkthrough = (offset: number) => {
     const next = walkthrough[walkthroughIndex + offset]
@@ -1788,6 +1803,7 @@ export default function DiagramView({ model }: { model: string }) {
                   followCamera={followCamera}
                   playbackSpeed={playbackSpeed}
                   resetTrigger={reset3dTrigger}
+                  focusTrigger={focusStageTrigger}
                   onRegisterCapturePng={handleRegisterCapturePng}
                 />
               </Suspense>
@@ -1845,26 +1861,21 @@ export default function DiagramView({ model }: { model: string }) {
                     {walkthroughIndex < 0 ? `${walkthrough.length} components` : `${walkthroughIndex + 1} of ${walkthrough.length}`}
                   </span>
                 </div>
-                <div className="tour-phase-chips" role="list" aria-label="Tour phases">
-                  {walkthrough.slice(0, 12).map((stepNode, idx) => (
-                    <button
-                      key={stepNode.id}
-                      type="button"
-                      className={`tour-phase-chip ${idx === walkthroughIndex ? 'is-active' : ''}`}
-                      onClick={() => selectTourNode(stepNode)}
-                      title={stepNode.label}
-                    >
-                      {shortTourLabel(stepNode.label)}
-                    </button>
-                  ))}
-                </div>
                 <div className="tensor-walkthrough-actions">
-                  {walkthroughIndex >= 0 && (
-                    <button type="button" className="toolbar-btn" disabled={walkthroughIndex === 0} onClick={() => moveWalkthrough(-1)}>
-                      Previous
-                    </button>
-                  )}
-                  <button type="button" className="toolbar-btn" disabled={walkthroughIndex >= walkthrough.length - 1} onClick={() => moveWalkthrough(1)}>
+                  <button
+                    type="button"
+                    className="toolbar-btn"
+                    disabled={walkthroughIndex <= 0}
+                    onClick={() => moveWalkthrough(-1)}
+                  >
+                    Previous
+                  </button>
+                  <button
+                    type="button"
+                    className="toolbar-btn"
+                    disabled={walkthroughIndex >= walkthrough.length - 1}
+                    onClick={() => moveWalkthrough(1)}
+                  >
                     {walkthroughIndex < 0 ? 'Start walkthrough' : 'Next'}
                   </button>
                   <button
@@ -1877,6 +1888,19 @@ export default function DiagramView({ model }: { model: string }) {
                   >
                     Open Full Tour
                   </button>
+                </div>
+                <div className="tour-phase-chips" role="list" aria-label="Tour phases">
+                  {walkthrough.slice(0, 12).map((stepNode, idx) => (
+                    <button
+                      key={stepNode.id}
+                      type="button"
+                      className={`tour-phase-chip ${idx === walkthroughIndex ? 'is-active' : ''}`}
+                      onClick={() => selectTourNode(stepNode)}
+                      title={stepNode.label}
+                    >
+                      {shortTourLabel(stepNode.label)}
+                    </button>
+                  ))}
                 </div>
               </nav>
             )}

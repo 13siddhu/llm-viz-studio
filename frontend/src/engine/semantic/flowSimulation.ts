@@ -38,6 +38,20 @@ export type FlowStageRole =
   | 'adapter'
   | 'output'
 
+export type FlowAnimationKind =
+  | 'tokens'
+  | 'embed'
+  | 'patchify'
+  | 'norm'
+  | 'qkv'
+  | 'rope'
+  | 'softmax'
+  | 'swiglu'
+  | 'moe'
+  | 'merger'
+  | 'residual'
+  | 'logits'
+
 export type AttentionMaskKind =
   | 'causal'
   | 'sliding_window'
@@ -72,6 +86,7 @@ export interface FlowStage {
   subtitle: string
   formula: string
   role: FlowStageRole
+  animationKind: FlowAnimationKind
   targetNodeIds: string[]
   edgeFlowFromIds: string[]
   edgeFlowToIds: string[]
@@ -81,6 +96,8 @@ export interface FlowStage {
   topPredictions?: FlowPrediction[]
   minPreset: DetailPreset
 }
+
+type RawFlowStage = Omit<FlowStage, 'animationKind'>
 
 export interface FlowTimelineOptions {
   prompt: string
@@ -574,7 +591,7 @@ function buildVisionStages(opts: {
   Lv: number
   isStandalone: boolean
   resolver: IdResolver
-}): FlowStage[] {
+}): RawFlowStage[] {
   const { spec, vision, grid, Lv, isStandalone, resolver } = opts
   const Dv = vision.hidden_size
   const Iv = vision.intermediate_size
@@ -607,7 +624,7 @@ function buildVisionStages(opts: {
     colLabels: patchLabels,
   })
 
-  const stages: FlowStage[] = []
+  const stages: RawFlowStage[] = []
   const imgShape =
     grid.temporalPatchSize != null
       ? `[1, ${grid.channels}, ${grid.temporalPatchSize}, ${grid.imageHeight}, ${grid.imageWidth}]`
@@ -1047,7 +1064,7 @@ function buildTextStreamInputStages(opts: {
   prompt: string
   resolver: IdResolver
   afterEmbedTargets: string[]
-}): FlowStage[] {
+}): RawFlowStage[] {
   const { spec, tokens, prompt, resolver, afterEmbedTargets } = opts
   const S = Math.max(1, tokens.length)
   const H = spec.hidden_size
@@ -1055,7 +1072,7 @@ function buildTextStreamInputStages(opts: {
   const embTargets = resolver.pick(['embed_tokens'])
   const vocabDisplay = spec.vocab_size != null ? spec.vocab_size.toLocaleString() : 'V'
 
-  const stages: FlowStage[] = [
+  const stages: RawFlowStage[] = [
     {
       id: 'input_tokens',
       title: 'Input Prompt Stream',
@@ -1109,7 +1126,7 @@ function buildDecoderLayerAndHeadStages(opts: {
   isVlmPrefixBidir: boolean
   prefixLen: number
   resolver: IdResolver
-}): FlowStage[] {
+}): RawFlowStage[] {
   const { spec, tokens, prompt, L, seqLen: S, incomingNodeIds, isVlmPrefixBidir, prefixLen, resolver } = opts
   const H = spec.hidden_size
   const I = spec.intermediate_size
@@ -1161,9 +1178,9 @@ function buildDecoderLayerAndHeadStages(opts: {
     colLabels: tokLabels,
   })
 
-  const stages: FlowStage[] = []
+  const stages: RawFlowStage[] = []
 
-  const norm1Stage: FlowStage = {
+  const norm1Stage: RawFlowStage = {
     id: 'norm_1',
     title: spec.norm_mode === 'post' ? `Post-Attn ${normName} (L=${L})` : `${normName} 1 (L=${L})`,
     subtitle: `Normalizes residual stream [${H}]`,
@@ -1176,7 +1193,7 @@ function buildDecoderLayerAndHeadStages(opts: {
     minPreset: 1,
   }
 
-  const attnMacroStage: FlowStage = {
+  const attnMacroStage: RawFlowStage = {
     id: 'attention',
     title: isCrossLayer
       ? `Cross-Attention (L=${L})`
@@ -1217,7 +1234,7 @@ function buildDecoderLayerAndHeadStages(opts: {
     minPreset: 1,
   }
 
-  const attnDetailStages: FlowStage[] = []
+  const attnDetailStages: RawFlowStage[] = []
   if (spec.attention.kind === 'MLA' && spec.attention.mla && !isCrossLayer) {
     const m = spec.attention.mla
     const qkDim = m.qk_nope_head_dim + m.qk_rope_head_dim
@@ -1457,7 +1474,7 @@ function buildDecoderLayerAndHeadStages(opts: {
     })
   }
 
-  const norm2Stage: FlowStage = {
+  const norm2Stage: RawFlowStage = {
     id: 'norm_2',
     title: spec.norm_mode === 'post' ? `Post-FFN ${normName} (L=${L})` : `${normName} 2 (L=${L})`,
     subtitle: `Normalizes activations before ${isMoe ? 'MoE' : 'FFN'} [${H}]`,
@@ -1474,7 +1491,7 @@ function buildDecoderLayerAndHeadStages(opts: {
   const actLabel = (spec.activation || 'silu').toUpperCase()
   const isGated = spec.is_gated_mlp !== false
 
-  const ffnMacroStage: FlowStage = isMoe && moeRouting
+  const ffnMacroStage: RawFlowStage = isMoe && moeRouting
     ? {
         id: 'ffn_or_moe',
         title: `Sparse MoE (Top-${moeRouting.expertsPerTok} of ${moeRouting.numExperts})`,
@@ -1503,7 +1520,7 @@ function buildDecoderLayerAndHeadStages(opts: {
         minPreset: 1,
       }
 
-  const ffnDetailStages: FlowStage[] = []
+  const ffnDetailStages: RawFlowStage[] = []
   if (isMoe && moeRouting) {
     ffnDetailStages.push(
       {
@@ -1701,6 +1718,77 @@ function buildDecoderLayerAndHeadStages(opts: {
   return stages
 }
 
+const STAGE_ANIMATION_KIND_MAP: Record<string, FlowAnimationKind> = {
+  input_tokens: 'tokens',
+  tokenizer: 'tokens',
+  embed_tokens: 'embed',
+  image_input: 'patchify',
+  patch_embed: 'patchify',
+  cls_pos_embed: 'patchify',
+  vision_global_encoder: 'patchify',
+  vision_pre_norm: 'norm',
+  vision_norm_1: 'norm',
+  vision_norm_2: 'norm',
+  vision_qk_norm: 'norm',
+  vision_layerscale_1: 'norm',
+  vision_layerscale_2: 'norm',
+  vision_post_norm: 'norm',
+  norm_1: 'norm',
+  qk_norm: 'norm',
+  post_attn_norm: 'norm',
+  norm_2: 'norm',
+  post_ffn_norm: 'norm',
+  final_norm: 'norm',
+  vision_qkv_proj: 'qkv',
+  vision_o_proj: 'qkv',
+  mla_latent_proj: 'qkv',
+  mla_up_proj: 'qkv',
+  qkv_proj: 'qkv',
+  o_proj: 'qkv',
+  vision_rope_2d: 'rope',
+  rope: 'rope',
+  vision_attention: 'softmax',
+  vision_attn_scores_softmax: 'softmax',
+  vision_attn_context: 'softmax',
+  attention: 'softmax',
+  attn_scores_softmax: 'softmax',
+  attn_context: 'softmax',
+  cross_attention: 'softmax',
+  vision_residual_1: 'residual',
+  vision_residual_2: 'residual',
+  residual_1: 'residual',
+  residual_2: 'residual',
+  moe_router: 'moe',
+  moe_experts: 'moe',
+  vision_mlp: 'swiglu',
+  vision_ffn_gate_up: 'swiglu',
+  vision_ffn_down: 'swiglu',
+  vision_ffn_fc1: 'swiglu',
+  vision_ffn_fc2: 'swiglu',
+  ffn_gate_up: 'swiglu',
+  ffn_activation: 'swiglu',
+  ffn_down: 'swiglu',
+  ffn_fc1: 'swiglu',
+  ffn_fc2: 'swiglu',
+  projector_merger: 'merger',
+  proj_spatial_merge: 'merger',
+  proj_pixel_unshuffle: 'merger',
+  proj_avg_pool: 'merger',
+  proj_mlp: 'merger',
+  proj_linear: 'merger',
+  mm_fusion: 'merger',
+  lm_head: 'logits',
+  output_logits: 'logits',
+  vision_head: 'logits',
+}
+
+function resolveAnimationKind(stage: RawFlowStage): FlowAnimationKind {
+  if (stage.id === 'ffn_or_moe') {
+    return stage.moeRouting ? 'moe' : 'swiglu'
+  }
+  return STAGE_ANIMATION_KIND_MAP[stage.id] ?? 'residual'
+}
+
 /**
  * Build a preset-filtered phase-by-phase forward-pass timeline for LLM, Vision, or VLM models.
  */
@@ -1718,7 +1806,7 @@ export function buildFlowTimeline(
     : 0
   const resolver = createIdResolver(tree, layout)
 
-  let allStages: FlowStage[] = []
+  let allStages: RawFlowStage[] = []
 
   if (spec.modality === 'vision' && spec.vision) {
     const grid = buildVisionPatches(spec, options.imagePreset)
@@ -1741,7 +1829,7 @@ export function buildFlowTimeline(
       resolver,
     })
 
-    const projStages: FlowStage[] = []
+    const projStages: RawFlowStage[] = []
     if (spec.projector) {
       const p = spec.projector
       const pInfo = projectorDesc(p, grid)
@@ -1845,7 +1933,7 @@ export function buildFlowTimeline(
       afterEmbedTargets: textAfterEmbed,
     })
 
-    const fusionStages: FlowStage[] = []
+    const fusionStages: RawFlowStage[] = []
     if (isCrossAttn) {
       const crossLayerIdx = spec.fusion.cross_attention_layers.includes(L)
         ? L
@@ -1932,5 +2020,123 @@ export function buildFlowTimeline(
     allStages = [...textInputStages, ...decoderStages]
   }
 
-  return allStages.filter(stage => stage.minPreset <= options.preset)
+  return allStages
+    .filter(stage => stage.minPreset <= options.preset)
+    .map(stage => ({
+      ...stage,
+      animationKind: resolveAnimationKind(stage),
+    }))
+}
+
+function candidateStageIdsForNode(nodeId: string): string[] {
+  if (nodeId === 'tokens_io') return ['input_tokens', 'tokenizer']
+  if (nodeId === 'embed_tokens' || nodeId === 'pos_embedding') return ['embed_tokens']
+  if (nodeId === 'image_input') return ['image_input']
+  if (nodeId === 'vision_patch_embed') return ['patch_embed']
+  if (nodeId === 'vision_cls_reg' || nodeId === 'vision_pos_embed') return ['cls_pos_embed', 'patch_embed']
+  if (nodeId === 'vision_pre_norm') return ['vision_pre_norm', 'vision_norm_1', 'vision_attention']
+  if (nodeId === 'vision_layers_container') return ['vision_attention']
+  if (nodeId === 'vision_global_layers_container') return ['vision_global_encoder', 'vision_post_norm']
+  if (nodeId === 'vision_post_norm') return ['vision_post_norm', 'projector_merger', 'vision_head']
+  if (nodeId === 'vision_head') return ['vision_head']
+  if (nodeId === 'vision_projector' || nodeId.startsWith('proj_')) {
+    if (nodeId === 'proj_spatial_merge') return ['proj_spatial_merge', 'projector_merger']
+    if (nodeId === 'proj_pixel_unshuffle') return ['proj_pixel_unshuffle', 'projector_merger']
+    if (nodeId === 'proj_avg_pool') return ['proj_avg_pool', 'projector_merger']
+    if (nodeId === 'proj_fc1' || nodeId === 'proj_act' || nodeId === 'proj_fc2') return ['proj_mlp', 'projector_merger']
+    if (nodeId === 'proj_linear') return ['proj_linear', 'projector_merger']
+    return ['projector_merger', 'proj_spatial_merge', 'proj_mlp', 'proj_linear']
+  }
+  if (nodeId === 'mm_fusion') return ['mm_fusion']
+  if (nodeId === 'layers_container') return ['attention', 'norm_1']
+  if (nodeId === 'final_norm') return ['final_norm']
+  if (nodeId === 'lm_head') return ['lm_head', 'output_logits']
+
+  if (nodeId.startsWith('vision_layer_')) {
+    if (nodeId.endsWith('_norm1') || nodeId.endsWith('_ls1')) return ['vision_norm_1', 'vision_attention']
+    if (nodeId.endsWith('_qkv_fused') || nodeId.endsWith('_q_proj') || nodeId.endsWith('_k_proj') || nodeId.endsWith('_v_proj')) {
+      return ['vision_qkv_proj', 'vision_attention']
+    }
+    if (nodeId.endsWith('_qk_norm')) return ['vision_qk_norm', 'vision_attention']
+    if (nodeId.endsWith('_rope_2d')) return ['vision_rope_2d', 'vision_attention']
+    if (nodeId.endsWith('_scores') || nodeId.endsWith('_softmax_bidir')) return ['vision_attn_scores_softmax', 'vision_attention']
+    if (nodeId.endsWith('_ctx')) return ['vision_attn_context', 'vision_attention']
+    if (nodeId.endsWith('_o_proj')) return ['vision_o_proj', 'vision_attention']
+    if (nodeId.endsWith('_attention')) return ['vision_attention']
+    if (nodeId.endsWith('_res1')) return ['vision_residual_1', 'vision_attention']
+    if (nodeId.endsWith('_norm2') || nodeId.endsWith('_ls2')) return ['vision_norm_2', 'vision_mlp', 'vision_attention']
+    if (nodeId.endsWith('_gate_proj') || nodeId.endsWith('_up_proj')) return ['vision_ffn_gate_up', 'vision_mlp', 'vision_attention']
+    if (nodeId.endsWith('_down_proj')) return ['vision_ffn_down', 'vision_mlp', 'vision_attention']
+    if (nodeId.endsWith('_fc1') || nodeId.endsWith('_act')) return ['vision_ffn_fc1', 'vision_mlp', 'vision_attention']
+    if (nodeId.endsWith('_fc2')) return ['vision_ffn_fc2', 'vision_mlp', 'vision_attention']
+    if (nodeId.endsWith('_hadamard') || nodeId.endsWith('_ffn')) return ['vision_mlp', 'vision_attention']
+    if (nodeId.endsWith('_res2')) return ['vision_residual_2', 'vision_mlp', 'vision_attention']
+    return ['vision_attention', 'vision_mlp']
+  }
+
+  if (nodeId.startsWith('layer_')) {
+    if (nodeId.endsWith('_norm1')) return ['norm_1']
+    if (nodeId.endsWith('_post_attn_norm')) return ['post_attn_norm', 'residual_1']
+    if (nodeId.endsWith('_res1')) return ['residual_1']
+    if (nodeId.endsWith('_norm2')) return ['norm_2']
+    if (nodeId.endsWith('_post_ffn_norm')) return ['post_ffn_norm', 'residual_2']
+    if (nodeId.endsWith('_res2')) return ['residual_2']
+    if (nodeId.includes('_cross_')) {
+      if (nodeId.endsWith('_cross_q_proj') || nodeId.endsWith('_cross_k_proj') || nodeId.endsWith('_cross_v_proj')) {
+        return ['qkv_proj', 'cross_attention', 'attention']
+      }
+      if (nodeId.endsWith('_cross_qk_norm')) return ['qk_norm', 'cross_attention', 'attention']
+      if (nodeId.endsWith('_cross_scores') || nodeId.endsWith('_cross_softmax')) {
+        return ['attn_scores_softmax', 'cross_attention', 'attention']
+      }
+      if (nodeId.endsWith('_cross_ctx')) return ['attn_context', 'cross_attention', 'attention']
+      if (nodeId.endsWith('_cross_o_proj') || nodeId.endsWith('_cross_gate')) {
+        return ['o_proj', 'cross_attention', 'attention']
+      }
+      return ['cross_attention', 'attention']
+    }
+    if (nodeId.endsWith('_qa') || nodeId.endsWith('_qa_norm') || nodeId.endsWith('_kva') || nodeId.endsWith('_kva_norm')) {
+      return ['mla_latent_proj', 'attention']
+    }
+    if (nodeId.endsWith('_qb') || nodeId.endsWith('_kvb')) return ['mla_up_proj', 'attention']
+    if (nodeId.endsWith('_decoupled_rope') || nodeId.endsWith('_rope')) return ['rope', 'attention']
+    if (nodeId.endsWith('_qkv_proj') || nodeId.endsWith('_q_proj') || nodeId.endsWith('_k_proj') || nodeId.endsWith('_v_proj')) {
+      return ['qkv_proj', 'attention']
+    }
+    if (nodeId.endsWith('_qk_norm')) return ['qk_norm', 'attention']
+    if (nodeId.endsWith('_attn_scores') || nodeId.endsWith('_softmax')) return ['attn_scores_softmax', 'attention']
+    if (nodeId.endsWith('_attn_ctx')) return ['attn_context', 'attention']
+    if (nodeId.endsWith('_o_proj')) return ['o_proj', 'attention']
+    if (nodeId.endsWith('_attention')) return ['attention']
+    if (nodeId.endsWith('_router')) return ['moe_router', 'ffn_or_moe']
+    if (nodeId.endsWith('_routed_experts') || nodeId.endsWith('_shared_experts')) return ['moe_experts', 'ffn_or_moe']
+    if (nodeId.endsWith('_gate_proj') || nodeId.endsWith('_up_proj') || nodeId.endsWith('_gate_up_fused')) {
+      return ['ffn_gate_up', 'ffn_or_moe']
+    }
+    if (nodeId.endsWith('_fc1')) return ['ffn_fc1', 'ffn_or_moe']
+    if (nodeId.endsWith('_act') || nodeId.endsWith('_hadamard')) return ['ffn_activation', 'ffn_or_moe']
+    if (nodeId.endsWith('_down_proj')) return ['ffn_down', 'ffn_or_moe']
+    if (nodeId.endsWith('_fc2')) return ['ffn_fc2', 'ffn_or_moe']
+    if (nodeId.endsWith('_ffn') || nodeId.endsWith('_moe')) return ['ffn_or_moe']
+  }
+
+  return []
+}
+
+/**
+ * Find the matching FlowStage index for a SemanticNode / Inspector walkthrough ID.
+ */
+export function findFlowStageIndexForNode(timeline: FlowStage[], nodeId: string | null): number {
+  if (!nodeId || timeline.length === 0) return -1
+
+  const exactIdx = timeline.findIndex(stage => stage.targetNodeIds.includes(nodeId))
+  if (exactIdx >= 0) return exactIdx
+
+  const candidates = candidateStageIdsForNode(nodeId)
+  for (const stageId of candidates) {
+    const idx = timeline.findIndex(stage => stage.id === stageId)
+    if (idx >= 0) return idx
+  }
+
+  return -1
 }
