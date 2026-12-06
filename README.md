@@ -1,29 +1,29 @@
-# LLMViz Studio — Interactive Neural Network Architecture Diagrams
+# LLMViz Studio — Interactive LLM, Vision & VLM Architecture Explorer
 
-Transform Hugging Face model configurations and SafeTensors checkpoints into unified, publication-grade interactive architecture diagrams with progressive disclosure. No weight downloads, GPUs, API keys, or backend servers required. 100% client-side in the browser, deployable anywhere as a static site.
+Transform Hugging Face model configurations and SafeTensors checkpoints into accurate, publication-grade 2D diagrams, interactive Three.js WebGL2 3D tensor visualizations, and animated token/vision forward-pass flows. Runs 100% client-side in the browser with bounded HTTP Range requests directly to Hugging Face (no weight downloads, GPUs, API keys, or backend server required).
 
 - **Repository**: [https://github.com/kaushikharsh99/llm-viz-studio](https://github.com/kaushikharsh99/llm-viz-studio)
 - **Live Deployment**: [https://llm-viz-studio.vercel.app/](https://llm-viz-studio.vercel.app/)
 
 ## Key Capabilities
 
-- **Unified Interactive Diagram Engine**: Beautiful publication-quality architecture diagrams (Raschka family style) with progressive disclosure.
-- **Detail Slider (1 — 2 — 3)**:
-  - **Preset 1 (Overview)**: Faithful, publication-grade high-level diagram (Embeddings, Repeated blocks, Attention block, FFN / MoE block, Norms, Residuals, Output Head).
-  - **Preset 2 (Module Detail)**: Expands inline primary internal structure (Q/K/V/O projections, RoPE, Gate/Up/Activation/Down paths, MoE router and experts).
-  - **Preset 3 (Deep Detail)**: Detailed mathematical operations (MatMul, Causal Mask, Softmax, Hadamard product $\otimes$) with exact verified SafeTensors shapes and dtypes.
-- **Manual Section Expansion**: Click any section directly inside the diagram to expand or collapse it on demand. Dynamic layout reflow ensures zero overlapping components and perfectly routed residual bypass rails.
-- **Focus Mode**: Study individual mechanisms (such as Multi-Head Attention, DeepSeek MLA, or MoE Routers) in isolated, publication-quality illustrations with breadcrumb navigation back to the full model.
-- **Advanced 4-Mode Export System**:
-  - Export Preset 1 (Overview SVG / PNG)
-  - Export Preset 2 (Module Detail SVG / PNG)
-  - Export Preset 3 (Deep Detail SVG / PNG)
-  - Export Current Workspace (custom layout with your exact expansion arrangement)
-- **Model-Specific Architecture Adapters**: Verified support for Llama / SmolLM2, Qwen 2 / 2.5, Qwen 3 / 3.5, and DeepSeek MLA & MoE.
-- **In-Diagram Component Search & Auto-Zoom**: Search any operator, tensor, or projection layer with instant animated zoom-to-node and contextual inspection.
-- **Direct Model URLs & 1-Click Workspace Sharing**: Open any model directly via URL pathname (e.g. `https://llm-viz-studio.vercel.app/Qwen/Qwen2.5-1.5B-Instruct`) and share your exact expansion arrangement via URL.
-- **Side-by-Side Architecture Comparison**: Compare any two models side-by-side with color-coded structural diffs across attention, parameters, MoE routing, and layer dimensions.
-- **100% Client-Side & Serverless**: Safe bounded HTTP Range requests directly to Hugging Face, running entirely in your browser with zero backend latency.
+- **LLMs, Pure Vision Encoders, and Multimodal VLMs**:
+  - **LLMs**: Llama / SmolLM2, Qwen 2 / 2.5 / 3 / 3.5 (GQA, QK-Norm, MoE), DeepSeek-V3 (MLA + heterogeneous Dense/MoE layers), Gemma 2 / 3 (4-norm sandwich), OLMo2 (post-norm), Phi-3/4 (fused QKV/Gate-Up), Mixtral, and GPT-2 (learned positional embeddings + Conv1D + 2-layer MLP).
+  - **Pure Vision Encoders**: ViT, CLIP-Vision, SigLIP / SigLIP2 (no CLS + MAP head), and DINOv2 (with registers and LayerScale) enforcing bidirectional (non-causal) self-attention.
+  - **Vision-Language Models (VLMs)**: Qwen2-VL / Qwen2.5-VL (Conv3d patchify, 2D RoPE, windowed + full attention, 2x2 spatial merger, 3D M-RoPE), LLaVA / LLaVA-OneVision, PaliGemma, Gemma 3 (AvgPool2d + prefix-bidirectional image attention), Llama-3.2-Vision / Mllama (local + global vision towers + gated cross-attention), Pixtral / Mistral3, and InternVL (`llm_config` + pixel-unshuffle).
+- **Synchronized 3-Level Detail Modes (`1 · Overview` / `2 · Modules` / `3 · Deep`)**:
+  - **1 · Overview**: Clean macro topology (embeddings / patchify, repeated blocks, attention, FFN/MoE, spatial merger, output head).
+  - **2 · Modules**: Expands module structure (Q/K/V/O projections, GQA/MLA, RoPE/M-RoPE, SwiGLU vs 2-layer MLP, MoE router + active/shared experts, Vision/Projector stages).
+  - **3 · Deep**: Exposes atomic math operations (`Q·K^T / sqrt(d)`, exact causal/sliding-window/bidirectional/prefix-bidirectional/cross-attention masks, QK-Norm, Softmax, Hadamard product, LayerScale), world-space 3D dimension callipers, and exact tensor shapes.
+- **Interactive Three.js WebGL2 3D Scene & Animated Flow Simulation**:
+  - Procedural 3D models with multi-scale power-of-16 grids: token stream + tokenizer gate, RGB image + sweeping Conv2d/3d patchify kernel, 1D/2D/M-RoPE helical phase rings, Z-fanned attention heads + GQA conduits, live 3D `Q·K^T` Softmax heightfield with sub-cell hover provenance, MoE router conduits, 2x2 spatial merger funnel, residual bypass pipes, and output probability histogram.
+  - Editable prompt input and image preset selector with Play/Pause, Step Back/Next, speed (`0.5x`, `1x`, `2x`), stage scrubber pills, and smooth Follow Camera controls.
+- **Model Architecture Tour & Live Tensor Execution**:
+  - Interactive phase-by-phase Architecture Tour tied to the active Hugging Face model alongside the live Tiny Recall numerical forward-pass explorer.
+- **SafeTensors HTTP Range Verification (Zero Fabrication)**:
+  - Inspects `model.safetensors` / `model.safetensors.index.json` headers via bounded Range requests (aborting HTTP 200 full-file streams) and surfaces explicit confidence badges (`SafeTensors Verified`, `Partial Shards`, `Mismatch Warning`, `Config Estimate`).
+- **Focus Mode, Full-Tree Search, Compare & 2D/3D Export**:
+  - Isolate subsystems in Focus Mode (synced across layer switches), search across collapsed and MoE/MLA/Vision/Projector nodes, compare LLM + Vision/VLM metrics side-by-side, share exact view URLs, and export SVG or high-DPI PNG from Presets 1-3 or your active 2D/3D workspace.
 
 ## Quick Start (Development)
 
@@ -34,21 +34,40 @@ npm --prefix frontend run dev
 
 Open [http://localhost:5173](http://localhost:5173) in your browser.
 
+Optional local FastAPI backend (parity engine and SVG/graph API):
+
+```bash
+./start.sh
+```
+
 ## Production Build
 
 ```bash
 npm run build
 ```
 
-Generates the static build into `frontend/dist/`.
+Type-checks with `tsc -b` and generates the static production bundle in `frontend/dist/`.
 
 ## Running Tests
+
+Frontend unit and integration suite (Vitest):
 
 ```bash
 npm test
 ```
 
-Runs comprehensive unit and validation suites (Vitest + Pytest) across all model families, detail presets, expansion states, and export modes.
+Backend parity and fixture test suite (Pytest):
+
+```bash
+cd backend
+pytest -v
+```
+
+For offline runs without live Hugging Face network calls:
+
+```bash
+python -m pytest backend/tests -q -k "not live"
+```
 
 ## License
 
