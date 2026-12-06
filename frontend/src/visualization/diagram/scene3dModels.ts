@@ -228,17 +228,17 @@ export function createMultiScaleGridTexture(
   ctx.fillStyle = grad
   ctx.fillRect(0, 0, size, size)
 
-  // Inner cell value blocks (16x16 tensor element tiles for visual matrix depth)
+  // Inner signed value cells (16x16 tensor element tiles for visual matrix depth)
   const valGrid = 16
   const valStep = size / valGrid
   for (let r = 0; r < valGrid; r++) {
     for (let c = 0; c < valGrid; c++) {
       const hash = ((r * 73 + c * 139 + r * c * 19) % 29) / 28
-      if (hash > 0.62) {
-        ctx.fillStyle = `rgba(255, 255, 255, ${(0.08 + (hash - 0.62) * 0.42).toFixed(3)})`
+      if (hash > 0.6) {
+        ctx.fillStyle = `rgba(255, 255, 255, ${(0.12 + (hash - 0.6) * 0.48).toFixed(3)})`
         ctx.fillRect(c * valStep + 2, r * valStep + 2, valStep - 4, valStep - 4)
-      } else if (hash < 0.28) {
-        ctx.fillStyle = `rgba(15, 23, 42, ${(0.07 + (0.28 - hash) * 0.25).toFixed(3)})`
+      } else if (hash < 0.3) {
+        ctx.fillStyle = `rgba(15, 23, 42, ${(0.10 + (0.3 - hash) * 0.28).toFixed(3)})`
         ctx.fillRect(c * valStep + 2, r * valStep + 2, valStep - 4, valStep - 4)
       }
     }
@@ -246,7 +246,7 @@ export function createMultiScaleGridTexture(
 
   // Scale 1: Fine 1-unit grid (32 subdivisions)
   if (preset >= 2) {
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.20)'
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)'
     ctx.lineWidth = 1
     const step1 = size / 32
     ctx.beginPath()
@@ -260,13 +260,13 @@ export function createMultiScaleGridTexture(
     ctx.stroke()
   }
 
-  // Scale 8: Medium 8-unit grid (8 subdivisions)
+  // Scale 4: Medium 4-unit grid (16 subdivisions)
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.44)'
   ctx.lineWidth = 1.6
-  const step8 = size / 8
+  const step4 = size / 16
   ctx.beginPath()
-  for (let i = 1; i < 8; i++) {
-    const p = i * step8
+  for (let i = 1; i < 16; i++) {
+    const p = i * step4
     ctx.moveTo(p, 0)
     ctx.lineTo(p, size)
     ctx.moveTo(0, p)
@@ -275,8 +275,8 @@ export function createMultiScaleGridTexture(
   ctx.stroke()
 
   // Scale 16: Major 16-unit quadrant dividers & dark CAD frame
-  ctx.strokeStyle = 'rgba(15, 23, 42, 0.34)'
-  ctx.lineWidth = 3
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.42)'
+  ctx.lineWidth = 3.2
   const step16 = size / 4
   ctx.beginPath()
   for (let i = 1; i < 4; i++) {
@@ -288,8 +288,8 @@ export function createMultiScaleGridTexture(
   }
   ctx.stroke()
 
-  ctx.strokeStyle = 'rgba(15, 23, 42, 0.55)'
-  ctx.lineWidth = 5
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.68)'
+  ctx.lineWidth = 5.5
   ctx.strokeRect(2.5, 2.5, size - 5, size - 5)
 
   const tex = new THREE.CanvasTexture(canvas)
@@ -554,6 +554,22 @@ export function buildTokenStreamAndTokenizerModel(
   }
   applyTokens(tokens)
 
+  // Token rail track beneath incoming token cards
+  const railGeo = reg.trackGeo(new THREE.BoxGeometry(width * 0.96, 0.14, tileD * 1.35))
+  const railMat = reg.trackMat(
+    new THREE.MeshStandardMaterial({
+      color: '#cbd5e1',
+      roughness: 0.4,
+      transparent: true,
+      opacity: 0.9,
+    }),
+  )
+  dimmableMaterials.push({ mat: railMat, baseOpacity: 0.9 })
+  const railMesh = new THREE.Mesh(railGeo, railMat)
+  railMesh.position.set(0, -height * 0.58, 0)
+  addWireframeEdges(reg, railMesh, railGeo, '#1e293b', 0.75, dimmableMaterials)
+  group.add(railMesh)
+
   // Tokenizer Prism Gate sitting just above the incoming token tiles
   const gateGeo = reg.trackGeo(new THREE.CylinderGeometry(width * 0.42, width * 0.48, height * 0.28, 6))
   const gatePalette = ROLE_PALETTES.tokenizer
@@ -634,14 +650,19 @@ export function buildEmbeddingLutBedModel(
 
   const palette = ROLE_PALETTES.weights
   const tex = createMultiScaleGridTexture(reg, palette, preset)
-  const bedGeo = reg.trackGeo(new THREE.BoxGeometry(width, height * 0.72, depth))
-  const bedMat = makeStandardMat(reg, palette, tex, { opacity: 0.94, dimmableList: dimmableMaterials })
-  highlightMaterials.push(bedMat)
-  const bedMesh = new THREE.Mesh(bedGeo, bedMat)
-  attachInteractive(bedMesh, nodeId, node)
-  group.add(bedMesh)
-  interactiveMeshes.push(bedMesh)
-  addWireframeEdges(reg, bedMesh, bedGeo, '#334155', 0.65, dimmableMaterials)
+  const sliceCount = 3
+  const sliceH = (height * 0.68) / sliceCount
+  const bedGeo = reg.trackGeo(new THREE.BoxGeometry(width, sliceH * 0.86, depth))
+  for (let s = 0; s < sliceCount; s++) {
+    const bedMat = makeStandardMat(reg, palette, tex, { opacity: 0.95, dimmableList: dimmableMaterials })
+    highlightMaterials.push(bedMat)
+    const bedMesh = new THREE.Mesh(bedGeo, bedMat)
+    bedMesh.position.y = -height * 0.34 + (s + 0.5) * sliceH
+    attachInteractive(bedMesh, nodeId, node)
+    group.add(bedMesh)
+    interactiveMeshes.push(bedMesh)
+    addWireframeEdges(reg, bedMesh, bedGeo, '#1e293b', 0.78, dimmableMaterials)
+  }
 
   const rowBars: THREE.Mesh[] = []
   const extrudedVecs: THREE.Mesh[] = []
@@ -1071,16 +1092,17 @@ export function buildRopeHelixModel(
     dimmableMaterials,
     update: (elapsed, _speed, isActive, animKind) => {
       const activeMode = isActive || animKind === 'rope'
-      const rate = activeMode ? 2.2 : 0.65
+      const baseRate = activeMode ? 2.2 : 0.65
+      const freqMults = [1.0, 1.85, 2.75]
       rings.forEach((r, idx) => {
         const mat = r.material as THREE.MeshStandardMaterial
         mat.emissiveIntensity = activeMode ? 0.55 : 0.16
         const pivot = vectorPivots[idx]
         if (pivot) {
-          pivot.rotation.z = elapsed * rate * (idx % 2 === 0 ? 1 : -1.3) + idx * 1.1
+          pivot.rotation.z = elapsed * baseRate * freqMults[idx % freqMults.length] * (idx % 2 === 0 ? 1 : -1) + idx * 1.1
         }
       })
-      helixMesh.rotation.y = elapsed * rate * 0.8
+      helixMesh.rotation.y = elapsed * baseRate * 0.85
     },
   }
 }
@@ -1129,21 +1151,26 @@ export function buildAttentionHeadFanoutModel(
     addWireframeEdges(reg, mesh, sliceGeo, '#334155', 0.62, dimmableMaterials)
   }
 
-  // Sweeping projection beam across head slices
-  const beamGeo = reg.trackGeo(new THREE.BoxGeometry(0.24, height * 1.15, zSpan + sliceDepth * 1.2))
-  const beamMat = reg.trackMat(
-    new THREE.MeshStandardMaterial({
-      color: '#0284c7',
-      emissive: '#0ea5e9',
-      emissiveIntensity: 0.85,
-      transparent: true,
-      opacity: 0.45,
-    }),
-  )
-  dimmableMaterials.push({ mat: beamMat, baseOpacity: 0.45 })
-  const beamMesh = new THREE.Mesh(beamGeo, beamMat)
-  beamMesh.visible = false
-  group.add(beamMesh)
+  // Simultaneous projection fan beams sweeping W_Q/K/V into Z-fanned head slices
+  const beamGeo = reg.trackGeo(new THREE.BoxGeometry(0.18, height * 1.18, zSpan + sliceDepth * 1.25))
+  const fanBeams: THREE.Mesh[] = []
+  const beamColors = ['#0284c7', '#2563eb', '#0891b2']
+  for (let b = 0; b < 3; b++) {
+    const beamMat = reg.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: beamColors[b],
+        emissive: beamColors[b],
+        emissiveIntensity: 0.75,
+        transparent: true,
+        opacity: 0.42,
+      }),
+    )
+    dimmableMaterials.push({ mat: beamMat, baseOpacity: 0.42 })
+    const bMesh = new THREE.Mesh(beamGeo, beamMat)
+    bMesh.visible = false
+    group.add(bMesh)
+    fanBeams.push(bMesh)
+  }
 
   // GQA Grouping Tubes when H_kv < H_q
   if (isKvProj && numKvHeads < numHeads && kvSlices < qSlices) {
@@ -1182,10 +1209,12 @@ export function buildAttentionHeadFanoutModel(
     dimmableMaterials,
     update: (elapsed, _speed, isActive, animKind) => {
       const activeMode = isActive || animKind === 'qkv'
-      beamMesh.visible = activeMode
-      if (activeMode) {
-        beamMesh.position.x = Math.sin(elapsed * 2.6) * (width * 0.46)
-      }
+      fanBeams.forEach((bMesh, bIdx) => {
+        bMesh.visible = activeMode
+        if (activeMode) {
+          bMesh.position.x = Math.sin(elapsed * 2.5 - bIdx * 1.1) * (width * 0.44)
+        }
+      })
       sliceMeshes.forEach((m, idx) => {
         const mat = m.material as THREE.MeshStandardMaterial
         if (activeMode) {
@@ -1297,19 +1326,48 @@ export function buildSoftmaxTerrainModel(
     cellMeshes.push(row)
   }
 
-  // Query row-by-row sweep highlight band
-  const sweepGeo = reg.trackGeo(new THREE.BoxGeometry(plateW * 0.91, 0.14, cellD * 0.96))
+  // Query row-by-row laser sweep highlight band + weighted value-fiber arcs to Scores*V
+  const sweepGeo = reg.trackGeo(new THREE.BoxGeometry(plateW * 0.91, 0.16, cellD * 0.96))
   const sweepMat = reg.trackMat(
     new THREE.MeshBasicMaterial({
       color: '#0284c7',
       transparent: true,
-      opacity: 0.35,
+      opacity: 0.42,
       depthWrite: false,
     }),
   )
   const rowSweepBar = new THREE.Mesh(sweepGeo, sweepMat)
   rowSweepBar.visible = false
   group.add(rowSweepBar)
+
+  const laserGeo = reg.trackGeo(new THREE.BoxGeometry(plateW * 0.92, 0.08, 0.08))
+  const laserMat = reg.trackMat(
+    new THREE.MeshBasicMaterial({
+      color: '#06b6d4',
+      transparent: true,
+      opacity: 0.85,
+    }),
+  )
+  const queryLaser = new THREE.Mesh(laserGeo, laserMat)
+  queryLaser.visible = false
+  group.add(queryLaser)
+
+  // Weighted fiber beams streaming upward from active row cells toward Scores * V
+  const fiberGeo = reg.trackGeo(new THREE.CylinderGeometry(0.035, 0.035, maxBarH * 0.9, 6))
+  const fiberBeams: THREE.Mesh[] = []
+  for (let c = 0; c < gridSize; c++) {
+    const fMat = reg.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: '#0ea5e9',
+        transparent: true,
+        opacity: 0.5,
+      }),
+    )
+    const fMesh = new THREE.Mesh(fiberGeo, fMat)
+    fMesh.visible = false
+    group.add(fMesh)
+    fiberBeams.push(fMesh)
+  }
 
   // Glowing sub-cell hover cursor box
   const cursorGeo = reg.trackGeo(new THREE.BoxGeometry(cellW * 0.98, 1, cellD * 0.98))
@@ -1349,10 +1407,14 @@ export function buildSoftmaxTerrainModel(
     if (matrix?.colLabels?.length) terrainMeta.colLabels = matrix.colLabels
 
     if (activeRow >= 0 && activeRow < gridSize) {
+      const rz = -((gridSize - 1) * cellD) / 2 + activeRow * cellD
       rowSweepBar.visible = true
-      rowSweepBar.position.set(0, baseY + 0.22, -((gridSize - 1) * cellD) / 2 + activeRow * cellD)
+      rowSweepBar.position.set(0, baseY + 0.22, rz)
+      queryLaser.visible = true
+      queryLaser.position.set(0, baseY + 0.36, rz)
     } else {
       rowSweepBar.visible = false
+      queryLaser.visible = false
     }
 
     const matN = matrix?.weights?.length ?? 0
@@ -1380,7 +1442,7 @@ export function buildSoftmaxTerrainModel(
         terrainMeta.cellWeights[r][c] = clamped
         const masked = clamped <= 0.0001
         const isPulseRow = r === activeRow
-        const barH = masked ? 0.05 : (0.2 + clamped * maxBarH) * (isPulseRow ? 1.12 : 1.0)
+        const barH = masked ? 0.05 : (0.2 + clamped * maxBarH) * (isPulseRow ? 1.15 : 1.0)
         mesh.scale.y = barH
         mesh.position.y = baseY + 0.14 + barH * 0.5
 
@@ -1394,7 +1456,22 @@ export function buildSoftmaxTerrainModel(
           mat.emissive.setRGB(0.08 + heat * 0.45, 0.32 + heat * 0.15, 0.18)
           mat.emissiveIntensity = isPulseRow ? 0.85 : 0.18 + heat * 0.25
         }
+
+        if (r === activeRow && fiberBeams[c]) {
+          const fBeam = fiberBeams[c]
+          if (masked || clamped < 0.04) {
+            fBeam.visible = false
+          } else {
+            fBeam.visible = true
+            fBeam.position.set(mesh.position.x, baseY + 0.14 + barH + maxBarH * 0.38, mesh.position.z)
+            fBeam.scale.set(0.7 + clamped * 0.9, 0.45 + clamped * 0.75, 0.7 + clamped * 0.9)
+            ;(fBeam.material as THREE.MeshBasicMaterial).opacity = 0.22 + clamped * 0.58
+          }
+        }
       }
+    }
+    if (activeRow < 0) {
+      for (const fBeam of fiberBeams) fBeam.visible = false
     }
     if (hoveredCell) {
       positionCursor(hoveredCell.r, hoveredCell.c)
@@ -1467,12 +1544,13 @@ export function buildMoeRouterManifoldModel(
   const expW = Math.max(0.55, (width * 0.92) / shownExperts * 0.72)
   const expH = Math.max(1.1, height * 0.62)
   const expD = Math.max(0.8, depth * 0.48)
-  const expGeo = reg.trackGeo(new THREE.BoxGeometry(expW, expH, expD))
+  const expGeo = reg.trackGeo(new THREE.BoxGeometry(expW, expH * 0.44, expD))
   const expTex = createMultiScaleGridTexture(reg, ROLE_PALETTES.weights, preset)
 
   const barGeo = reg.trackGeo(new THREE.BoxGeometry(expW * 0.5, 1, expW * 0.5))
   const beadGeo = reg.trackGeo(new THREE.SphereGeometry(0.11, 10, 10))
   const expertMeshes: THREE.Mesh[] = []
+  const expertTopMeshes: THREE.Mesh[] = []
   const expertWireframes: THREE.LineSegments[] = []
   const gateBars: THREE.Mesh[] = []
   const conduitMeshes: THREE.Mesh[] = []
@@ -1510,20 +1588,29 @@ export function buildMoeRouterManifoldModel(
         opacity: 0.96,
       }),
     )
+    // Two stacked lamina plates per Expert prism
     const expMesh = new THREE.Mesh(expGeo, eMat)
-    expMesh.position.set(x, height * 0.42, z)
+    expMesh.position.set(x, height * 0.28, z)
     attachInteractive(expMesh, nodeId, node)
     group.add(expMesh)
     interactiveMeshes.push(expMesh)
     expertMeshes.push(expMesh)
-    const wire = addWireframeEdges(reg, expMesh, expGeo, '#334155', 0.72)
+    const wire = addWireframeEdges(reg, expMesh, expGeo, '#1e293b', 0.78)
     expertWireframes.push(wire)
+
+    const expTopMesh = new THREE.Mesh(expGeo, eMat)
+    expTopMesh.position.set(x, height * 0.58, z)
+    attachInteractive(expTopMesh, nodeId, node)
+    addWireframeEdges(reg, expTopMesh, expGeo, '#1e293b', 0.78)
+    group.add(expTopMesh)
+    interactiveMeshes.push(expTopMesh)
+    expertTopMeshes.push(expTopMesh)
 
     const curve = new THREE.CubicBezierCurve3(
       new THREE.Vector3(x * 0.72, -height * 0.35, 0),
       new THREE.Vector3(x * 0.78, 0, z * 0.4),
-      new THREE.Vector3(x * 0.96, height * 0.12, z * 0.8),
-      new THREE.Vector3(x, height * 0.42 - expH * 0.5, z),
+      new THREE.Vector3(x * 0.96, height * 0.1, z * 0.8),
+      new THREE.Vector3(x, height * 0.28 - expH * 0.22, z),
     )
     conduitCurves.push(curve)
     const tubeGeo = reg.trackGeo(new THREE.TubeGeometry(curve, 16, 0.06, 6, false))
@@ -1540,9 +1627,9 @@ export function buildMoeRouterManifoldModel(
     group.add(tube)
     conduitMeshes.push(tube)
 
-    // 2 particle beads per conduit (visible only on active top_k experts)
+    // 3 particle beads per conduit (visible only on active top_k experts)
     const beadsForExp: Array<{ mesh: THREE.Mesh; offset: number }> = []
-    for (let b = 0; b < 2; b++) {
+    for (let b = 0; b < 3; b++) {
       const bMat = reg.trackMat(
         new THREE.MeshStandardMaterial({
           color: '#f59e0b',
@@ -1553,7 +1640,7 @@ export function buildMoeRouterManifoldModel(
       const bead = new THREE.Mesh(beadGeo, bMat)
       bead.visible = false
       group.add(bead)
-      beadsForExp.push({ mesh: bead, offset: b * 0.5 })
+      beadsForExp.push({ mesh: bead, offset: b / 3 })
     }
     conduitBeads.push(beadsForExp)
   }
@@ -1610,6 +1697,7 @@ export function buildMoeRouterManifoldModel(
         cMat.opacity = 0.95
         cMat.emissiveIntensity = 0.55
         wMat.opacity = 0.88
+        expertTopMeshes[i].visible = true
       } else {
         eMat.opacity = 0.14
         eMat.wireframe = true
@@ -1618,6 +1706,7 @@ export function buildMoeRouterManifoldModel(
         cMat.opacity = 0.16
         cMat.emissiveIntensity = 0.02
         wMat.opacity = 0.28
+        expertTopMeshes[i].visible = false
       }
     }
   }
@@ -1807,9 +1896,17 @@ export function buildRingOpModel(
   group.add(bar1, bar2)
   interactiveMeshes.push(bar1, bar2)
 
-  // For SwiGLU Hadamard core: dual colliding gate & up pulse spheres
+  // For SwiGLU Hadamard core: radial gear teeth + dual colliding gate & up pulse spheres
   const pulseSpheres: THREE.Mesh[] = []
   if (mode === 'hadamard') {
+    const toothGeo = reg.trackGeo(new THREE.BoxGeometry(0.18 * radiusScale, 0.26 * radiusScale, 0.22 * radiusScale))
+    for (let t = 0; t < 6; t++) {
+      const ang = (t / 6) * Math.PI * 2
+      const tooth = new THREE.Mesh(toothGeo, mat)
+      tooth.position.set(Math.cos(ang) * (r + 0.14 * radiusScale), Math.sin(ang) * (r + 0.14 * radiusScale), 0)
+      tooth.rotation.z = ang
+      group.add(tooth)
+    }
     const sGeo = reg.trackGeo(new THREE.SphereGeometry(0.16 * radiusScale, 12, 12))
     const sMat = reg.trackMat(
       new THREE.MeshStandardMaterial({
@@ -1884,10 +1981,10 @@ export function buildNormStripModel(
   interactiveMeshes.push(slab)
   addWireframeEdges(reg, slab, slabGeo, '#334155', 0.65, dimmableMaterials)
 
-  // Gold mu / sigma / RMS gauge bars + sweeping gamma/beta collar
+  // Gold mu / sigma / RMS equalizer pillars + scanning normalization bar
   const gaugeBars: THREE.Mesh[] = []
-  const gaugeCount = 5
-  const gGeo = reg.trackGeo(new THREE.BoxGeometry(width * 0.08, 1, depth * 0.42))
+  const gaugeCount = 7
+  const gGeo = reg.trackGeo(new THREE.BoxGeometry(width * 0.065, 1, depth * 0.42))
   for (let i = 0; i < gaugeCount; i++) {
     const gMat = reg.trackMat(
       new THREE.MeshStandardMaterial({
@@ -1900,10 +1997,23 @@ export function buildNormStripModel(
     )
     dimmableMaterials.push({ mat: gMat, baseOpacity: 0.94 })
     const gMesh = new THREE.Mesh(gGeo, gMat)
-    gMesh.position.set(-width * 0.34 + (i / (gaugeCount - 1)) * width * 0.68, height * 0.65, depth * 0.2)
+    gMesh.position.set(-width * 0.38 + (i / (gaugeCount - 1)) * width * 0.76, height * 0.65, depth * 0.2)
+    addWireframeEdges(reg, gMesh, gGeo, '#78350f', 0.65, dimmableMaterials)
     group.add(gMesh)
     gaugeBars.push(gMesh)
   }
+
+  const normScanGeo = reg.trackGeo(new THREE.BoxGeometry(0.2, height * 1.4, depth * 1.15))
+  const normScanMat = reg.trackMat(
+    new THREE.MeshBasicMaterial({
+      color: '#d97706',
+      transparent: true,
+      opacity: 0.48,
+    }),
+  )
+  const normScanBar = new THREE.Mesh(normScanGeo, normScanMat)
+  normScanBar.visible = false
+  group.add(normScanBar)
 
   let stripMesh: THREE.Mesh | null = null
   if (preset >= 3) {
@@ -1933,9 +2043,13 @@ export function buildNormStripModel(
     dimmableMaterials,
     update: (elapsed, _speed, isActive, animKind) => {
       const activeMode = isActive || animKind === 'norm'
+      normScanBar.visible = activeMode
+      if (activeMode) {
+        normScanBar.position.x = Math.sin(elapsed * 2.4) * (width * 0.42)
+      }
       gaugeBars.forEach((g, idx) => {
         const wave = 0.5 + 0.5 * Math.sin(elapsed * 4.2 - idx * 0.7)
-        const h = activeMode ? 0.3 + wave * 0.65 : 0.22
+        const h = activeMode ? 0.3 + wave * 0.72 : 0.22
         g.scale.y = h
         g.position.y = height * 0.5 + h * 0.5
         const gMat = g.material as THREE.MeshStandardMaterial
@@ -1975,6 +2089,21 @@ export function buildOutputLogitHistogramModel(
   const bars: THREE.Mesh[] = []
   const targetHeights: number[] = Array(maxBars).fill(1)
   const labelSprites: THREE.Sprite[] = []
+
+  // Top-1 predicted token glowing crown
+  const crownGeo = reg.trackGeo(new THREE.OctahedronGeometry(barW * 0.42, 0))
+  const crownMat = reg.trackMat(
+    new THREE.MeshStandardMaterial({
+      color: '#10b981',
+      emissive: '#059669',
+      emissiveIntensity: 0.75,
+      roughness: 0.2,
+      metalness: 0.45,
+    }),
+  )
+  const topCrown = new THREE.Mesh(crownGeo, crownMat)
+  addWireframeEdges(reg, topCrown, crownGeo, '#064e3b', 0.8)
+  group.add(topCrown)
 
   for (let i = 0; i < maxBars; i++) {
     const bMat = reg.trackMat(
@@ -2071,13 +2200,17 @@ export function buildOutputLogitHistogramModel(
         bar.position.y = h * 0.5
         labelSprites[idx].position.y = h + 0.75
         mat.emissiveIntensity = activeMode ? (idx === 0 ? 0.85 : 0.45) : 0.16
+        if (idx === 0) {
+          topCrown.position.set(bar.position.x, h + 0.25 + (activeMode ? Math.sin(elapsed * 4) * 0.12 : 0), bar.position.z)
+          topCrown.rotation.y = elapsed * (activeMode ? 2.2 : 0.6)
+        }
       })
     },
   }
 }
 
 /**
- * 13. Standard Multi-Scale Gridded Tensor Volume Slab + Activation Sweep Plane
+ * 13. Multi-Slice 3D Tensor Architecture + Optional Illuminated SiLU Curve + Activation Sweep Plane
  */
 export function buildTensorSlabModel(
   reg: ResourceRegistry,
@@ -2096,14 +2229,65 @@ export function buildTensorSlabModel(
 
   const palette = ROLE_PALETTES[role]
   const tex = createMultiScaleGridTexture(reg, palette, preset)
-  const geo = reg.trackGeo(new THREE.BoxGeometry(width, height, depth))
-  const mat = makeStandardMat(reg, palette, tex, { dimmableList: dimmableMaterials })
-  highlightMaterials.push(mat)
-  const mesh = new THREE.Mesh(geo, mat)
-  attachInteractive(mesh, nodeId, node)
-  group.add(mesh)
-  interactiveMeshes.push(mesh)
-  addWireframeEdges(reg, mesh, geo, '#334155', 0.68, dimmableMaterials)
+  const slices = preset >= 2 ? 4 : 3
+  const sliceH = height / slices
+  const geo = reg.trackGeo(new THREE.BoxGeometry(width, sliceH * 0.86, depth))
+
+  for (let s = 0; s < slices; s++) {
+    const mat = makeStandardMat(reg, palette, tex, { dimmableList: dimmableMaterials })
+    highlightMaterials.push(mat)
+    const mesh = new THREE.Mesh(geo, mat)
+    mesh.position.y = -height * 0.5 + (s + 0.5) * sliceH
+    attachInteractive(mesh, nodeId, node)
+    group.add(mesh)
+    interactiveMeshes.push(mesh)
+    addWireframeEdges(reg, mesh, geo, '#1e293b', 0.78, dimmableMaterials)
+  }
+
+  // Left & right structural trim rails giving each tensor stack beveled CAD framing
+  const railGeo = reg.trackGeo(new THREE.BoxGeometry(0.14, height * 1.04, depth * 1.04))
+  const railMat = reg.trackMat(
+    new THREE.MeshStandardMaterial({
+      color: '#475569',
+      metalness: 0.4,
+      roughness: 0.35,
+      transparent: true,
+      opacity: 0.88,
+    }),
+  )
+  dimmableMaterials.push({ mat: railMat, baseOpacity: 0.88 })
+  for (const side of [-1, 1]) {
+    const trim = new THREE.Mesh(railGeo, railMat)
+    trim.position.x = side * (width * 0.5 + 0.07)
+    group.add(trim)
+  }
+
+  // Illuminated 3D SiLU activation curve tube on gate_proj / ffn / act_op blocks
+  const kind = node?.kind ?? ''
+  let siluMesh: THREE.Mesh | null = null
+  if (kind === 'gate_proj' || kind === 'gate_up_fused' || kind === 'act_op' || kind === 'ffn') {
+    const siluPts: THREE.Vector3[] = []
+    for (let i = 0; i <= 20; i++) {
+      const u = (i / 20) * 6 - 3
+      const sig = 1 / (1 + Math.exp(-u))
+      const yVal = u * sig
+      siluPts.push(new THREE.Vector3((u / 3) * width * 0.38, (yVal / 3) * height * 0.45, depth * 0.56))
+    }
+    const siluCurve = new THREE.CatmullRomCurve3(siluPts)
+    const siluGeo = reg.trackGeo(new THREE.TubeGeometry(siluCurve, 24, 0.065, 8, false))
+    const siluMat = reg.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: '#f59e0b',
+        emissive: '#d97706',
+        emissiveIntensity: 0.65,
+        transparent: true,
+        opacity: 0.96,
+      }),
+    )
+    dimmableMaterials.push({ mat: siluMat, baseOpacity: 0.96 })
+    siluMesh = new THREE.Mesh(siluGeo, siluMat)
+    group.add(siluMesh)
+  }
 
   // Sweeping inner computation wave plane visible when active
   const waveGeo = reg.trackGeo(new THREE.BoxGeometry(0.22, height * 1.08, depth * 1.08))
@@ -2128,7 +2312,6 @@ export function buildTensorSlabModel(
     highlightMaterials,
     dimmableMaterials,
     update: (elapsed, _speed, isActive, animKind) => {
-      const kind = node?.kind ?? ''
       const isSwigluKind =
         animKind === 'swiglu' &&
         (kind.includes('gate') || kind.includes('up') || kind.includes('down') || kind === 'ffn' || kind === 'fc1' || kind === 'fc2')
@@ -2136,6 +2319,10 @@ export function buildTensorSlabModel(
       waveMesh.visible = showWave
       if (showWave) {
         waveMesh.position.x = Math.sin(elapsed * 2.5) * (width * 0.44)
+      }
+      if (siluMesh) {
+        const sMat = siluMesh.material as THREE.MeshStandardMaterial
+        sMat.emissiveIntensity = showWave ? 0.95 + 0.45 * Math.sin(elapsed * 4.5) : 0.25
       }
     },
   }

@@ -436,10 +436,12 @@ export function Scene3DCanvas({
 
       const radius = Math.max(3.2, boxSize.length() * 0.5)
       const dist = opts?.zoomClose
-        ? Math.max(10.5, Math.min(26, radius * 1.65))
+        ? Math.max(4.4, Math.min(13.5, radius * 1.12))
         : Math.max(15, Math.min(34, radius * 2.15))
-      // Elevated overhead 3/4 framing above the active working block
-      const offset = new THREE.Vector3(dist * 0.52, dist * 0.78, dist * 0.88)
+      // Elevated overhead 3/4 framing above and close into the active working block
+      const offset = opts?.zoomClose
+        ? new THREE.Vector3(dist * 0.30, dist * 0.90, dist * 0.62)
+        : new THREE.Vector3(dist * 0.52, dist * 0.78, dist * 0.88)
       const goalPos = center.clone().add(offset)
       if (opts?.immediate) {
         camState.camera.position.copy(goalPos)
@@ -503,12 +505,22 @@ export function Scene3DCanvas({
     const camState = cameraRefs.current
     camState.userOverrideUntil = 0
     camState.forceLerp = true
-    const targets =
-      selectedNodeId && nodePositionsRef.current.has(selectedNodeId)
-        ? [selectedNodeId]
-        : activeStage?.targetNodeIds?.length
-          ? activeStage.targetNodeIds
-          : []
+    const posMap = nodePositionsRef.current
+    const stageIds = (activeStage?.targetNodeIds ?? []).filter(id => posMap.has(id))
+    const isMacroSelection = Boolean(
+      selectedNodeId &&
+        (selectedNodeId.endsWith('_attention') ||
+          selectedNodeId.endsWith('_ffn') ||
+          selectedNodeId.endsWith('_moe') ||
+          selectedNodeId.endsWith('_block') ||
+          selectedNodeId === 'vision_projector'),
+    )
+    let targets: string[] = []
+    if (selectedNodeId && posMap.has(selectedNodeId)) {
+      targets = isMacroSelection && stageIds.length > 0 ? Array.from(new Set([selectedNodeId, ...stageIds])) : [selectedNodeId]
+    } else if (stageIds.length > 0) {
+      targets = stageIds
+    }
     if (targets.length > 0) {
       focusCameraOnTargetIds(targets, { zoomClose: true })
     }
@@ -936,7 +948,7 @@ export function Scene3DCanvas({
         -0.8,
       )
       const railOffsetX = (rail.railX - rail.startCx) * WORLD_SCALE
-      addConduit('residual', 'residual_add', start, end, '#059669', 0.08, railOffsetX, -0.9, 3)
+      addConduit('residual', 'residual_add', start, end, '#059669', 0.085, railOffsetX, -0.9, 4)
     }
 
     // Crisp light studio ground grid beneath the entire network
@@ -1159,6 +1171,7 @@ export function Scene3DCanvas({
     let rafId = 0
     let lastTime = performance.now()
     let elapsed = 0
+    let focusElapsed = 0
     const projVec = new THREE.Vector3()
 
     const animate = (now: number) => {
@@ -1175,6 +1188,7 @@ export function Scene3DCanvas({
       } = animStateRef.current
 
       elapsed += dt * (playing ? Math.max(0.25, speed) : 0.35)
+      focusElapsed += dt * (playing ? Math.max(0.25, speed) : 1.0)
       const stageTargetSet = new Set(curStage?.targetNodeIds ?? [])
       const flowFromSet = new Set(curStage?.edgeFlowFromIds ?? [])
       const flowToSet = new Set(curStage?.edgeFlowToIds ?? [])
@@ -1190,9 +1204,10 @@ export function Scene3DCanvas({
           h.callipersGroup.visible = isSelected || isStageActive
         }
         if (h.update) {
-          h.update(elapsed, speed, isStageActive || isSelected, animKind)
+          const isFocused = isStageActive || isSelected
+          h.update(isFocused ? focusElapsed : elapsed, isFocused && !playing ? 1.0 : speed, isFocused, animKind)
         }
-        const dimFactor = !hasSpotlight || isSelected || isStageActive || isConnected ? 1.0 : 0.52
+        const dimFactor = !hasSpotlight || isSelected || isStageActive || isConnected ? 1.0 : 0.62
         if (h.dimmableMaterials) {
           for (const entry of h.dimmableMaterials) {
             const mat = entry.mat as THREE.Material & { opacity: number }
@@ -1201,9 +1216,9 @@ export function Scene3DCanvas({
         }
         for (const mat of h.highlightMaterials) {
           if (isSelected) {
-            mat.emissiveIntensity = 0.42 + 0.22 * Math.sin(elapsed * 5)
+            mat.emissiveIntensity = 0.42 + 0.22 * Math.sin(focusElapsed * 5)
           } else if (isStageActive) {
-            mat.emissiveIntensity = 0.32 + 0.18 * Math.sin(elapsed * 4)
+            mat.emissiveIntensity = 0.32 + 0.18 * Math.sin(focusElapsed * 4)
           } else {
             mat.emissiveIntensity = 0.08
           }
@@ -1220,11 +1235,12 @@ export function Scene3DCanvas({
           (animKind === 'residual' && c.fromId === 'residual')
         c.material.emissiveIntensity = isHot ? 0.65 : 0.12
         c.material.opacity = isHot ? 0.95 : 0.38
-        const rate = isHot ? 0.65 * Math.max(0.5, speed) : 0.18 * Math.max(0.35, speed)
+        const rate = isHot ? 0.72 * Math.max(0.5, playing ? speed : 1.0) : 0.18 * Math.max(0.35, speed)
+        const timeBase = isHot ? focusElapsed : elapsed
         for (const p of c.packets) {
-          const t = (elapsed * rate + p.offset) % 1
+          const t = (timeBase * rate + p.offset) % 1
           c.curve.getPointAt(t, p.mesh.position)
-          const s = isHot ? 1.25 : 0.68
+          const s = isHot ? 1.3 : 0.68
           p.mesh.scale.setScalar(s)
           p.mesh.visible = isHot || playing
         }
@@ -1239,9 +1255,9 @@ export function Scene3DCanvas({
         camState.lerpTargetLook &&
         camState.lerpTargetPos
       ) {
-        controls.target.lerp(camState.lerpTargetLook, 0.085)
-        camera.position.lerp(camState.lerpTargetPos, 0.07)
-        if (camera.position.distanceTo(camState.lerpTargetPos) < 0.25) {
+        controls.target.lerp(camState.lerpTargetLook, 0.14)
+        camera.position.lerp(camState.lerpTargetPos, 0.12)
+        if (camera.position.distanceTo(camState.lerpTargetPos) < 0.2) {
           camState.lerpTargetPos = null
           camState.lerpTargetLook = null
           camState.forceLerp = false

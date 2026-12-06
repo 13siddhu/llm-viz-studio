@@ -1793,7 +1793,14 @@ export default function DiagramView({ model }: { model: string }) {
                   selectedNodeId={selectedNodeId}
                   onSelectNode={id => {
                     setSelectedNodeId(id)
-                    if (id) setShowInspector(true)
+                    if (id) {
+                      setShowInspector(true)
+                      const matchedIdx = findFlowStageIndexForNode(flowTimeline, id)
+                      if (matchedIdx >= 0) {
+                        setIsFlowPlaying(false)
+                        setActiveStageIndex(matchedIdx)
+                      }
+                    }
                   }}
                   flowTimeline={flowTimeline}
                   flowTokens={flowTokens}

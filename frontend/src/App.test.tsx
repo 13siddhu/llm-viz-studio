@@ -330,11 +330,13 @@ describe('unified interactive diagram viewer test', () => {
     expect(scene3d().getAttribute('data-stage-index')).toBe('0')
     expect(Number(scene3d().getAttribute('data-reset-trigger'))).toBeGreaterThan(0)
 
-    // Clicking a node in Scene3DCanvas syncs with Inspector
+    // Clicking a node in Scene3DCanvas syncs with Inspector AND FlowStage
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="scene-3d-select-attn"]')!.click()
     })
     expect(container.querySelector('.contextual-inspector-panel h3')?.textContent).toMatch(/attention/i)
+    const stageAfterAttn = Number(scene3d().getAttribute('data-stage-index'))
+    expect(stageAfterAttn).toBeGreaterThan(0)
 
     // 3D stage keyboard shortcuts: Space Play/Pause, ]/[ Step, r Reset
     const stageEl = container.querySelector<HTMLElement>('.interactive-stage.is-spatial')!
@@ -346,11 +348,11 @@ describe('unified interactive diagram viewer test', () => {
       stageEl.dispatchEvent(new KeyboardEvent('keydown', { key: ']', bubbles: true }))
     })
     expect(scene3d().getAttribute('data-playing')).toBe('false')
-    expect(scene3d().getAttribute('data-stage-index')).toBe('1')
+    expect(Number(scene3d().getAttribute('data-stage-index'))).toBe(stageAfterAttn + 1)
     await act(async () => {
       stageEl.dispatchEvent(new KeyboardEvent('keydown', { key: '[', bubbles: true }))
     })
-    expect(scene3d().getAttribute('data-stage-index')).toBe('0')
+    expect(Number(scene3d().getAttribute('data-stage-index'))).toBe(stageAfterAttn)
     const resetBefore = Number(scene3d().getAttribute('data-reset-trigger'))
     await act(async () => {
       stageEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', bubbles: true }))
