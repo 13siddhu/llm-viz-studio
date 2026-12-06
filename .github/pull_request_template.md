@@ -1,6 +1,6 @@
 ## Summary
 
-Describe the purpose of this pull request and link any related issues.
+Describe the purpose of this pull request and link any related issues (e.g. `Closes #1`).
 
 ## Changes Made
 
@@ -13,12 +13,11 @@ Describe the purpose of this pull request and link any related issues.
 - [ ] Three.js WebGL2 3D & Flow Simulation (`Scene3DCanvas.tsx`, `scene3dModels.ts`, `flowSimulation.ts`)
 - [ ] Application UI & Styles (`App.tsx`, `DiagramView.tsx`, `style.css`, `Icons.tsx`)
 - [ ] Backend Parity (`backend/app/*`)
-- [ ] Documentation / Build / Tooling
+- [ ] Documentation / Build / Tests / CI
 
 ## Verification Checklist
 
-- [ ] `npm --prefix /home/harsh/coding/llm-viz-studio test` passes (`vitest run`)
-- [ ] `npm --prefix /home/harsh/coding/llm-viz-studio run build` passes (`tsc -b && vite build`)
-- [ ] `pytest` passes in `backend/` (when backend files are touched)
+- [ ] `npm run check` passes locally (hygiene, typecheck, `vitest run`, `vite build`, bundle budget, backend `compileall`/`pytest`)
+- [ ] `npm run check:all` passes when UI, 3D WebGL2 shaders, or camera flow changed (`e2e_webgl_smoke.py`)
 - [ ] Zero fabricated parameter counts or masks (verified vs config estimate provenance preserved)
 - [ ] Zero Unicode emojis in `frontend/src/**` and `backend/app/**`

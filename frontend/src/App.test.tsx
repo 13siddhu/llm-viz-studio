@@ -389,9 +389,11 @@ describe('unified interactive diagram viewer test', () => {
     await act(async () => {
       fullTourBtn.click()
     })
-    await act(async () => {
-      await new Promise(r => setTimeout(r, 40))
-    })
+    for (let i = 0; i < 40 && !container.querySelector('dialog.inference-dialog'); i++) {
+      await act(async () => {
+        await new Promise(r => setTimeout(r, 25))
+      })
+    }
     expect(container.querySelector('dialog.inference-dialog')).not.toBeNull()
     await act(async () => {
       container.querySelector<HTMLButtonElement>('button[aria-label="Close live inference"]')?.click()

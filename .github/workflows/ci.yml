@@ -1,25 +1,70 @@
 name: CI
 
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
 
 jobs:
-  backend-test:
+  hygiene-and-build:
+    name: Hygiene, Typecheck & Build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install pytest fastapi httpx cairosvg huggingface_hub pydantic
-      - run: python -m pytest backend/tests -q -k "not live"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: python3 scripts/check_repo_hygiene.py
+      - run: npm --prefix frontend ci || npm --prefix frontend install
+      - run: npm --prefix frontend run typecheck
+      - run: npm --prefix frontend run build
+      - run: python3 scripts/check_repo_hygiene.py --verify-dist
 
-  frontend-test:
+  frontend-tests:
+    name: Frontend Unit & Integration Tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - run: npm --prefix frontend install
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm --prefix frontend ci || npm --prefix frontend install
       - run: npm --prefix frontend test
+
+  backend-checks:
+    name: Backend Compile, Lint & Pytest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install ./backend[dev] ruff
+      - run: python -m compileall -q backend/app backend/tests
+      - run: ruff check --select E9,F63,F7,F82 backend/app backend/tests
+      - run: python -m pytest backend/tests -q -k "not live"
+
+  e2e-webgl-smoke:
+    name: Playwright WebGL2 E2E Smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: npm --prefix frontend ci || npm --prefix frontend install
       - run: npm --prefix frontend run build
+      - run: pip install playwright && python -m playwright install chromium --with-deps
+      - run: python3 scripts/e2e_webgl_smoke.py
