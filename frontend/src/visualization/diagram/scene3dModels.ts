@@ -117,6 +117,26 @@ export interface AttentionMatrixDisplay {
   size: number
   mask: 'causal' | 'bidirectional' | 'windowed' | 'sliding_window' | 'prefix_bidirectional' | 'cross_attention'
   weights: number[][]
+  rowLabels?: string[]
+  colLabels?: string[]
+}
+
+export interface SoftmaxTerrainMetadata {
+  nodeId: string
+  gridSize: number
+  plateW: number
+  plateD: number
+  cellW: number
+  cellD: number
+  baseY: number
+  maxBarH: number
+  maskMode: MaskMode | AttentionMatrixDisplay['mask']
+  headDim: number
+  slidingWindow: number | null
+  matrix: AttentionMatrixDisplay | undefined
+  rowLabels: string[]
+  colLabels: string[]
+  cellWeights: number[][]
 }
 
 export interface MoeRoutingDisplay {
@@ -138,11 +158,14 @@ export interface SceneModelAnimHandle {
   group: THREE.Group
   interactiveMeshes: THREE.Object3D[]
   highlightMaterials: THREE.MeshStandardMaterial[]
+  callipersGroup?: THREE.Group
   update?: (elapsed: number, speed: number, isActiveStage: boolean, stageProgress: number) => void
   updateSoftmax?: (matrix: AttentionMatrixDisplay | undefined, pulseRow: number) => void
   updateMoe?: (routing: MoeRoutingDisplay | undefined) => void
   updatePredictions?: (preds: PredictionDisplay[] | undefined) => void
   updateEmbedRows?: (tokens: TokenDisplayItem[]) => void
+  setHoverCell?: (row: number, col: number) => void
+  clearHoverCell?: () => void
 }
 
 function makeCanvas(w: number, h: number): HTMLCanvasElement | null {
@@ -917,17 +940,23 @@ export function buildAttentionHeadFanoutModel(
 }
 
 /**
- * 7. Live 3D Q·K^T Softmax Heightfield Grid
+ * 7. Live 3D Q·K^T Softmax Heightfield Grid with Sub-Cell Provenance Metadata
  */
 export function buildSoftmaxTerrainModel(
   reg: ResourceRegistry,
   nodeId: string,
   node: LayoutedNode | null,
-  maskMode: MaskMode,
+  maskMode: MaskMode | AttentionMatrixDisplay['mask'],
   initialMatrix: AttentionMatrixDisplay | undefined,
   width: number,
   height: number,
   depth: number,
+  opts?: {
+    rowLabels?: string[]
+    colLabels?: string[]
+    headDim?: number
+    slidingWindow?: number | null
+  },
 ): SceneModelAnimHandle {
   const group = new THREE.Group()
   const interactiveMeshes: THREE.Object3D[] = []
@@ -936,6 +965,30 @@ export function buildSoftmaxTerrainModel(
   const gridSize = Math.max(4, Math.min(10, initialMatrix?.size ?? 8))
   const plateW = Math.max(width, 4.6)
   const plateD = Math.max(depth, 4.6)
+  const cellW = (plateW * 0.88) / gridSize
+  const cellD = (plateD * 0.88) / gridSize
+  const baseY = -height * 0.35
+  const maxBarH = Math.max(2.2, height * 0.85)
+
+  const defaultLabels = Array.from({ length: gridSize }, (_, idx) => `t${idx}`)
+  const terrainMeta: SoftmaxTerrainMetadata = {
+    nodeId,
+    gridSize,
+    plateW,
+    plateD,
+    cellW,
+    cellD,
+    baseY,
+    maxBarH,
+    maskMode: initialMatrix?.mask ?? maskMode,
+    headDim: opts?.headDim ?? 64,
+    slidingWindow: opts?.slidingWindow ?? null,
+    matrix: initialMatrix,
+    rowLabels: initialMatrix?.rowLabels ?? opts?.rowLabels ?? defaultLabels,
+    colLabels: initialMatrix?.colLabels ?? opts?.colLabels ?? defaultLabels,
+    cellWeights: Array.from({ length: gridSize }, () => Array(gridSize).fill(0)),
+  }
+  group.userData.softmaxTerrain = terrainMeta
 
   // Base plate
   const baseGeo = reg.trackGeo(new THREE.BoxGeometry(plateW, 0.28, plateD))
@@ -944,16 +997,14 @@ export function buildSoftmaxTerrainModel(
   const baseMat = makeStandardMat(reg, palette, baseTex, { opacity: 0.92 })
   highlightMaterials.push(baseMat)
   const baseMesh = new THREE.Mesh(baseGeo, baseMat)
-  baseMesh.position.set(0, -height * 0.35, 0)
+  baseMesh.position.set(0, baseY, 0)
   attachInteractive(baseMesh, nodeId, node)
+  baseMesh.userData.softmaxTerrain = terrainMeta
   group.add(baseMesh)
   interactiveMeshes.push(baseMesh)
   addWireframeEdges(reg, baseMesh, baseGeo, palette.highlight, 0.7)
 
-  const cellW = (plateW * 0.88) / gridSize
-  const cellD = (plateD * 0.88) / gridSize
   const unitBarGeo = reg.trackGeo(new THREE.BoxGeometry(cellW * 0.84, 1, cellD * 0.84))
-  const maxBarH = Math.max(2.2, height * 0.85)
 
   const cellMeshes: THREE.Mesh[][] = []
   for (let r = 0; r < gridSize; r++) {
@@ -971,8 +1022,10 @@ export function buildSoftmaxTerrainModel(
       const mesh = new THREE.Mesh(unitBarGeo, mat)
       const x = -((gridSize - 1) * cellW) / 2 + c * cellW
       const z = -((gridSize - 1) * cellD) / 2 + r * cellD
-      mesh.position.set(x, -height * 0.35 + 0.14, z)
+      mesh.position.set(x, baseY + 0.14, z)
       attachInteractive(mesh, nodeId, node)
+      mesh.userData.softmaxTerrain = terrainMeta
+      mesh.userData.softmaxCell = { r, c }
       group.add(mesh)
       interactiveMeshes.push(mesh)
       row.push(mesh)
@@ -980,9 +1033,43 @@ export function buildSoftmaxTerrainModel(
     cellMeshes.push(row)
   }
 
+  // Glowing sub-cell hover cursor box
+  const cursorGeo = reg.trackGeo(new THREE.BoxGeometry(cellW * 0.98, 1, cellD * 0.98))
+  const cursorMat = reg.trackMat(
+    new THREE.MeshBasicMaterial({
+      color: '#38bdf8',
+      transparent: true,
+      opacity: 0.26,
+      depthWrite: false,
+    }),
+  )
+  const hoverCursor = new THREE.Mesh(cursorGeo, cursorMat)
+  hoverCursor.visible = false
+  addWireframeEdges(reg, hoverCursor, cursorGeo, '#e0f2fe', 0.95)
+  group.add(hoverCursor)
+
+  let hoveredCell: { r: number; c: number } | null = null
+
+  const positionCursor = (r: number, c: number) => {
+    const target = cellMeshes[r]?.[c]
+    if (!target) {
+      hoverCursor.visible = false
+      return
+    }
+    const barH = Math.max(0.22, target.scale.y)
+    hoverCursor.visible = true
+    hoverCursor.scale.set(1, barH + 0.12, 1)
+    hoverCursor.position.set(target.position.x, baseY + 0.14 + (barH + 0.12) * 0.5, target.position.z)
+  }
+
   let currentMatrix: AttentionMatrixDisplay | undefined = initialMatrix
   const applyMatrix = (matrix: AttentionMatrixDisplay | undefined, activeRow = -1) => {
     currentMatrix = matrix
+    terrainMeta.matrix = matrix
+    if (matrix?.mask) terrainMeta.maskMode = matrix.mask
+    if (matrix?.rowLabels?.length) terrainMeta.rowLabels = matrix.rowLabels
+    if (matrix?.colLabels?.length) terrainMeta.colLabels = matrix.colLabels
+
     const matN = matrix?.weights?.length ?? 0
     for (let r = 0; r < gridSize; r++) {
       for (let c = 0; c < gridSize; c++) {
@@ -1005,10 +1092,11 @@ export function buildSoftmaxTerrainModel(
         }
 
         const clamped = Math.max(0, Math.min(1, w))
+        terrainMeta.cellWeights[r][c] = clamped
         const masked = clamped <= 0.0001
         const barH = masked ? 0.06 : 0.18 + clamped * maxBarH
         mesh.scale.y = barH
-        mesh.position.y = -height * 0.35 + 0.14 + barH * 0.5
+        mesh.position.y = baseY + 0.14 + barH * 0.5
 
         if (masked) {
           mat.color.set('#1e293b')
@@ -1023,6 +1111,9 @@ export function buildSoftmaxTerrainModel(
         }
       }
     }
+    if (hoveredCell) {
+      positionCursor(hoveredCell.r, hoveredCell.c)
+    }
   }
 
   applyMatrix(initialMatrix)
@@ -1034,6 +1125,14 @@ export function buildSoftmaxTerrainModel(
     interactiveMeshes,
     highlightMaterials,
     updateSoftmax: (matrix, pulseRow) => applyMatrix(matrix, pulseRow),
+    setHoverCell: (row, col) => {
+      hoveredCell = { r: row, c: col }
+      positionCursor(row, col)
+    },
+    clearHoverCell: () => {
+      hoveredCell = null
+      hoverCursor.visible = false
+    },
     update: (elapsed, _speed, isActive) => {
       const pulseRow = isActive ? Math.floor((elapsed * 2.2) % gridSize) : -1
       applyMatrix(currentMatrix, pulseRow)
@@ -1751,4 +1850,123 @@ export function resolveBlockDimensions(
   else if (kind === 'v_proj' || kind === 'down_proj') zOffset += 1.9
 
   return { width, height, depth, zOffset }
+}
+
+function createCalliperLabelSprite(
+  reg: ResourceRegistry,
+  text: string,
+  accentHex: string,
+): THREE.Sprite | null {
+  const canvas = makeCanvas(256, 64)
+  if (!canvas) return null
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return null
+
+  ctx.clearRect(0, 0, 256, 64)
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.92)'
+  ctx.strokeStyle = accentHex
+  ctx.lineWidth = 3
+  ctx.beginPath()
+  ctx.roundRect(6, 8, 244, 48, 10)
+  ctx.fill()
+  ctx.stroke()
+
+  ctx.fillStyle = '#f8fafc'
+  ctx.font = 'bold 24px ui-monospace, SFMono-Regular, Menlo, monospace'
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  const clipped = text.length > 18 ? `${text.slice(0, 17)}..` : text
+  ctx.fillText(clipped, 128, 33)
+
+  const tex = reg.trackTex(new THREE.CanvasTexture(canvas))
+  tex.colorSpace = THREE.SRGBColorSpace
+  const mat = reg.trackMat(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }))
+  const sprite = new THREE.Sprite(mat)
+  sprite.scale.set(2.8, 0.72, 1)
+  sprite.renderOrder = 10
+  return sprite
+}
+
+/**
+ * 15. 3D World-Space Dimension Calliper Rulers + Tick End-Caps along X, Y, Z (Preset 3)
+ */
+export function buildDimensionCallipersGroup(
+  reg: ResourceRegistry,
+  dims: { width: number; height: number; depth: number },
+  labels: { x?: string; y?: string; z?: string },
+  accentHex = '#38bdf8',
+): THREE.Group {
+  const group = new THREE.Group()
+  const lineMat = reg.trackMat(
+    new THREE.LineBasicMaterial({
+      color: accentHex,
+      transparent: true,
+      opacity: 0.9,
+    }),
+  )
+
+  const addRuler = (
+    a: THREE.Vector3,
+    b: THREE.Vector3,
+    tickDir: THREE.Vector3,
+    label: string | undefined,
+    labelOffset: THREE.Vector3,
+  ) => {
+    const tickHalf = tickDir.clone().multiplyScalar(0.22)
+    const pts = [
+      a,
+      b,
+      a.clone().sub(tickHalf),
+      a.clone().add(tickHalf),
+      b.clone().sub(tickHalf),
+      b.clone().add(tickHalf),
+    ]
+    const geo = reg.trackGeo(new THREE.BufferGeometry().setFromPoints(pts))
+    const lines = new THREE.LineSegments(geo, lineMat)
+    group.add(lines)
+
+    if (label) {
+      const sprite = createCalliperLabelSprite(reg, label, accentHex)
+      if (sprite) {
+        sprite.position.copy(a).add(b).multiplyScalar(0.5).add(labelOffset)
+        group.add(sprite)
+      }
+    }
+  }
+
+  const hw = dims.width * 0.5
+  const hh = dims.height * 0.5
+  const hd = dims.depth * 0.5
+  const pad = 0.58
+
+  if (labels.x) {
+    addRuler(
+      new THREE.Vector3(-hw, -hh - pad, hd + pad * 0.6),
+      new THREE.Vector3(hw, -hh - pad, hd + pad * 0.6),
+      new THREE.Vector3(0, 1, 0),
+      labels.x,
+      new THREE.Vector3(0, -0.52, 0.15),
+    )
+  }
+  if (labels.y) {
+    addRuler(
+      new THREE.Vector3(-hw - pad, -hh, hd + pad * 0.6),
+      new THREE.Vector3(-hw - pad, hh, hd + pad * 0.6),
+      new THREE.Vector3(1, 0, 0),
+      labels.y,
+      new THREE.Vector3(-1.55, 0, 0.15),
+    )
+  }
+  if (labels.z) {
+    addRuler(
+      new THREE.Vector3(hw + pad, -hh - pad * 0.5, -hd),
+      new THREE.Vector3(hw + pad, -hh - pad * 0.5, hd),
+      new THREE.Vector3(0, 1, 0),
+      labels.z,
+      new THREE.Vector3(1.55, -0.25, 0),
+    )
+  }
+
+  group.visible = false
+  return group
 }

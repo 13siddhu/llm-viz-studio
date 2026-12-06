@@ -7,10 +7,12 @@ import type { FlowStage, FlowToken, VisionPatchGrid } from '../../engine/semanti
 import { resolveMaskMode, visibleTensorNodes } from '../../engine/semantic/tensorScene'
 import { fmtParams } from '../../shared/model-metadata/types'
 import {
+  ROLE_PALETTES,
   ResourceRegistry,
   buildAttentionHeadFanoutModel,
   buildClsRegisterCrystalModel,
   buildConduitTube,
+  buildDimensionCallipersGroup,
   buildEmbeddingLutBedModel,
   buildGhostLayerStackModel,
   buildMoeRouterManifoldModel,
@@ -26,6 +28,7 @@ import {
   classifyExtendedRole,
   resolveBlockDimensions,
   type SceneModelAnimHandle,
+  type SoftmaxTerrainMetadata,
   type TokenDisplayItem,
   type VisionGridDisplay,
 } from './scene3dModels'
@@ -58,6 +61,11 @@ interface HoverTooltipData {
   dataflow: string
   params: string | null
   formula: string | null
+  cellProvenance?: {
+    pair: string
+    status: string
+    isMasked: boolean
+  }
   x: number
   y: number
 }
@@ -174,6 +182,108 @@ function buildFloatingDimBadge(
     return `[${node.out_dim} x ${node.in_dim}]`
   }
   return null
+}
+
+function resolveAttentionHeadDim(spec: ArchSpec, isVision: boolean): number {
+  if (isVision) return spec.vision?.attention.head_dim ?? 64
+  if (spec.attention.kind === 'MLA' && spec.attention.mla) {
+    return spec.attention.mla.qk_nope_head_dim + spec.attention.mla.qk_rope_head_dim
+  }
+  return spec.attention.head_dim
+}
+
+function resolveCalliperAxisLabels(
+  node: LayoutedNode,
+  spec: ArchSpec,
+  tokens: TokenDisplayItem[],
+  visionGrid: VisionGridDisplay,
+): { x?: string; y?: string; z?: string } {
+  const kind = node.kind
+  const isVision = classifyNodeStream(node) === 'vision'
+  const H = isVision ? (spec.vision?.hidden_size ?? spec.hidden_size) : spec.hidden_size
+  const Hq = isVision ? (spec.vision?.attention.num_heads ?? 12) : spec.attention.num_heads
+  const Hkv = isVision ? (spec.vision?.attention.num_kv_heads ?? Hq) : spec.attention.num_kv_heads
+  const headDim = resolveAttentionHeadDim(spec, isVision)
+  const seqLen = isVision ? visionGrid.numPatches : Math.max(1, tokens.length)
+
+  const mergedTok = Math.max(
+    1,
+    Math.floor(visionGrid.numPatches / Math.max(1, visionGrid.spatialMergeSize * visionGrid.spatialMergeSize)),
+  )
+
+  if (kind === 'embedding' || kind === 'lm_head') {
+    const vocabTag = spec.vocab_size != null ? `V=${spec.vocab_size.toLocaleString()}` : 'V'
+    return { x: vocabTag, y: `S=${seqLen}`, z: `H=${H}` }
+  }
+  if (kind === 'attn_scores' || kind === 'softmax_op' || kind === 'softmax_bidir_op') {
+    const isCross = classifyNodeStream(node) === 'cross'
+    return {
+      x: isCross ? `K=${mergedTok} vis` : `K=${seqLen}`,
+      y: 'p in [0,1]',
+      z: `Q=${seqLen} (${Hq}H, d=${headDim})`,
+    }
+  }
+  if (kind === 'qkv_fused' || kind === 'vision_qkv_fused') {
+    return {
+      x: `out=${node.out_dim ?? (Hq + 2 * Hkv) * headDim}`,
+      y: `in=${node.in_dim ?? H}`,
+      z: `${Hq}Q/${Hkv}KV x d=${headDim}`,
+    }
+  }
+  if (kind === 'q_proj' || kind === 'k_proj' || kind === 'v_proj') {
+    const heads = kind === 'k_proj' || kind === 'v_proj' ? Hkv : Hq
+    return {
+      x: `out=${node.out_dim ?? heads * headDim}`,
+      y: `in=${node.in_dim ?? H}`,
+      z: `${heads}H x d=${headDim}`,
+    }
+  }
+  if (kind === 'o_proj') {
+    const vDim =
+      !isVision && spec.attention.kind === 'MLA' && spec.attention.mla
+        ? spec.attention.mla.v_head_dim
+        : headDim
+    return { x: `H=${H}`, y: `in=${node.in_dim ?? Hq * vDim}`, z: `${Hq}H` }
+  }
+  if (kind === 'moe_router') {
+    return {
+      x: `out=${node.out_dim ?? spec.moe?.num_experts ?? 8} exp`,
+      y: `in=${node.in_dim ?? H}`,
+      z: `top-${spec.moe?.experts_per_tok ?? 2}`,
+    }
+  }
+  if (kind === 'moe' || kind === 'moe_expert_group') {
+    return {
+      x: `I=${spec.moe?.moe_intermediate_size ?? spec.intermediate_size}`,
+      y: `H=${H}`,
+      z: `${spec.moe?.experts_per_tok ?? 2}/${spec.moe?.num_experts ?? 8} exp`,
+    }
+  }
+  if (kind === 'image_input' || kind === 'patch_embed') {
+    return {
+      x: `${visionGrid.cols}x${visionGrid.rows}`,
+      y: `P=${visionGrid.patchSize}`,
+      z: `Dv=${spec.vision?.hidden_size ?? H}`,
+    }
+  }
+  if (kind === 'spatial_merge' || kind === 'pixel_unshuffle' || kind === 'avg_pool_2d' || kind === 'projector') {
+    const projIn = node.in_dim ?? spec.projector?.in_dim ?? spec.vision?.hidden_size ?? H
+    const projOut = node.out_dim ?? spec.projector?.out_dim ?? spec.hidden_size
+    const xLabel =
+      visionGrid.spatialMergeSize > 1
+        ? `${visionGrid.spatialMergeSize}x${visionGrid.spatialMergeSize} merge`
+        : (spec.projector?.kind ?? 'projector')
+    return {
+      x: xLabel,
+      y: `${projIn}->${projOut}`,
+      z: `${mergedTok} tok`,
+    }
+  }
+  return {
+    x: node.out_dim != null ? `out=${node.out_dim}` : `H=${H}`,
+    y: node.in_dim != null ? `in=${node.in_dim}` : `S=${seqLen}`,
+    z: `H=${H}`,
+  }
 }
 
 function toWorldPos(node: LayoutedNode, layout: DiagramLayout, zOffset: number): THREE.Vector3 {
@@ -525,6 +635,11 @@ export function Scene3DCanvas({
           activeStage?.attentionMatrix && classifyStageStream(activeStage) === stream
             ? activeStage.attentionMatrix
             : defaultAttentionByStream[stream]
+        const headDim = resolveAttentionHeadDim(spec, stream === 'vision')
+        const defaultStreamLabels =
+          stream === 'vision'
+            ? Array.from({ length: Math.min(10, displayVisionGrid.numPatches) }, (_, idx) => `p${idx}`)
+            : displayTokens.map(t => t.text)
         handle = buildSoftmaxTerrainModel(
           reg,
           node.id,
@@ -534,6 +649,12 @@ export function Scene3DCanvas({
           dims.width,
           dims.height,
           dims.depth,
+          {
+            rowLabels: initialStreamMatrix?.rowLabels ?? defaultStreamLabels,
+            colLabels: initialStreamMatrix?.colLabels ?? defaultStreamLabels,
+            headDim,
+            slidingWindow: spec.attention.sliding_window,
+          },
         )
         handle.stream = stream
       } else if (preset >= 2 && (kind === 'moe' || kind === 'moe_expert_group' || kind === 'moe_router')) {
@@ -578,6 +699,14 @@ export function Scene3DCanvas({
       } else {
         const role = classifyExtendedRole(node)
         handle = buildTensorSlabModel(reg, node.id, node, role, dims.width, dims.height, dims.depth, preset)
+      }
+
+      if (preset >= 3) {
+        const axisLabels = resolveCalliperAxisLabels(node, spec, displayTokens, displayVisionGrid)
+        const accentHex = ROLE_PALETTES[classifyExtendedRole(node)].highlight
+        const callipers = buildDimensionCallipersGroup(reg, dims, axisLabels, accentHex)
+        handle.group.add(callipers)
+        handle.callipersGroup = callipers
       }
 
       handle.group.position.copy(pos)
@@ -750,10 +879,16 @@ export function Scene3DCanvas({
     // Raycaster & Pointer Interaction
     const raycaster = new THREE.Raycaster()
     const pointerNdc = new THREE.Vector2()
+    const localHitPt = new THREE.Vector3()
     let downX = 0
     let downY = 0
 
-    const hitTest = (clientX: number, clientY: number): LayoutedNode | null => {
+    interface HitResult {
+      node: LayoutedNode
+      softmaxCell?: { meta: SoftmaxTerrainMetadata; row: number; col: number }
+    }
+
+    const hitTest = (clientX: number, clientY: number): HitResult | null => {
       const bounds = renderer.domElement.getBoundingClientRect()
       if (bounds.width <= 0 || bounds.height <= 0) return null
       pointerNdc.x = ((clientX - bounds.left) / bounds.width) * 2 - 1
@@ -762,9 +897,36 @@ export function Scene3DCanvas({
       const hits = raycaster.intersectObjects(interactiveMeshes, false)
       for (const hit of hits) {
         const node = hit.object.userData?.node as LayoutedNode | undefined
-        if (node) return node
+        if (!node) continue
+        const meta = hit.object.userData?.softmaxTerrain as SoftmaxTerrainMetadata | undefined
+        const explicitCell = hit.object.userData?.softmaxCell as { r: number; c: number } | undefined
+        if (meta) {
+          let row = explicitCell?.r ?? -1
+          let col = explicitCell?.c ?? -1
+          if (row < 0 || col < 0) {
+            const terrainHandle = handles.find(h => h.nodeId === meta.nodeId && h.kind === 'softmax_terrain')
+            if (terrainHandle) {
+              localHitPt.copy(hit.point)
+              terrainHandle.group.worldToLocal(localHitPt)
+              const u = localHitPt.x / (meta.plateW * 0.88) + 0.5
+              const v = localHitPt.z / (meta.plateD * 0.88) + 0.5
+              col = Math.max(0, Math.min(meta.gridSize - 1, Math.floor(u * meta.gridSize)))
+              row = Math.max(0, Math.min(meta.gridSize - 1, Math.floor(v * meta.gridSize)))
+            }
+          }
+          if (row >= 0 && col >= 0) {
+            return { node, softmaxCell: { meta, row, col } }
+          }
+        }
+        return { node }
       }
       return null
+    }
+
+    const clearAllSoftmaxCursors = () => {
+      for (const h of handles) {
+        h.clearHoverCell?.()
+      }
     }
 
     const onPointerDown = (e: PointerEvent) => {
@@ -774,17 +936,50 @@ export function Scene3DCanvas({
 
     const onPointerMove = (e: PointerEvent) => {
       if (cameraRefs.current.isDragging) {
+        clearAllSoftmaxCursors()
         setTooltip(null)
         return
       }
       const bounds = renderer.domElement.getBoundingClientRect()
-      const hitNode = hitTest(e.clientX, e.clientY)
-      if (!hitNode) {
+      const hitResult = hitTest(e.clientX, e.clientY)
+      if (!hitResult) {
+        clearAllSoftmaxCursors()
         renderer.domElement.style.cursor = 'grab'
         setTooltip(null)
         return
       }
+      const hitNode = hitResult.node
       renderer.domElement.style.cursor = 'pointer'
+
+      let cellProvenance: HoverTooltipData['cellProvenance']
+      if (hitResult.softmaxCell) {
+        const { meta, row, col } = hitResult.softmaxCell
+        for (const h of handles) {
+          if (h.nodeId === meta.nodeId && h.setHoverCell) h.setHoverCell(row, col)
+          else h.clearHoverCell?.()
+        }
+        const matRows = meta.rowLabels.length
+        const matCols = meta.colLabels.length
+        const mr = matRows > 0 ? Math.min(matRows - 1, Math.floor((row / meta.gridSize) * matRows)) : row
+        const mc = matCols > 0 ? Math.min(matCols - 1, Math.floor((col / meta.gridSize) * matCols)) : col
+        const qLabel = (meta.rowLabels[mr] ?? `t${mr}`).trim() || `t${mr}`
+        const kLabel = (meta.colLabels[mc] ?? `t${mc}`).trim() || `t${mc}`
+        const weight = meta.cellWeights[row]?.[col] ?? 0
+        const isMasked =
+          weight <= 0.0001 ||
+          (meta.maskMode === 'causal' && mc > mr) ||
+          (meta.maskMode === 'sliding_window' && (mc > mr || mr - mc >= (meta.slidingWindow ?? 3)))
+        cellProvenance = {
+          pair: `Query: "${qLabel}" -> Key: "${kLabel}"`,
+          status: isMasked
+            ? 'Masked (-\u221e -> 0.000)'
+            : `p = ${weight.toFixed(3)} · dot(Q_${mr}, K_${mc}) / √${meta.headDim}`,
+          isMasked,
+        }
+      } else {
+        clearAllSoftmaxCursors()
+      }
+
       const { activeStage: curStage } = animStateRef.current
       const stageMatch = curStage && curStage.targetNodeIds.includes(hitNode.id)
       const role = classifyExtendedRole(hitNode)
@@ -796,20 +991,22 @@ export function Scene3DCanvas({
         dataflow: formatNodeDataflow(hitNode),
         params: hitNode.params ? fmtParams(hitNode.params) : null,
         formula: stageMatch ? curStage.formula : (hitNode.description ?? null),
-        x: Math.min(bounds.width - 280, Math.max(12, e.clientX - bounds.left + 16)),
-        y: Math.min(bounds.height - 150, Math.max(12, e.clientY - bounds.top + 16)),
+        cellProvenance,
+        x: Math.min(bounds.width - 296, Math.max(12, e.clientX - bounds.left + 16)),
+        y: Math.min(bounds.height - 190, Math.max(12, e.clientY - bounds.top + 16)),
       })
     }
 
     const onPointerLeave = () => {
+      clearAllSoftmaxCursors()
       setTooltip(null)
     }
 
     const onClick = (e: MouseEvent) => {
       const dist = Math.hypot(e.clientX - downX, e.clientY - downY)
       if (dist > 5) return
-      const hitNode = hitTest(e.clientX, e.clientY)
-      onSelectNodeRef.current(hitNode ? hitNode.id : null)
+      const hitResult = hitTest(e.clientX, e.clientY)
+      onSelectNodeRef.current(hitResult ? hitResult.node.id : null)
     }
 
     renderer.domElement.addEventListener('pointerdown', onPointerDown)
@@ -876,10 +1073,13 @@ export function Scene3DCanvas({
       const flowFromSet = new Set(curStage?.edgeFlowFromIds ?? [])
       const flowToSet = new Set(curStage?.edgeFlowToIds ?? [])
 
-      // Animate procedural 3D models & highlight active/selected nodes
+      // Animate procedural 3D models, toggle Preset 3 callipers, & highlight active/selected nodes
       for (const h of handles) {
         const isStageActive = stageTargetSet.has(h.nodeId)
         const isSelected = curSelected === h.nodeId
+        if (h.callipersGroup) {
+          h.callipersGroup.visible = isSelected || isStageActive
+        }
         if (h.update) {
           h.update(elapsed, speed, isStageActive || isSelected, (elapsed % 2) / 2)
         }
@@ -1060,6 +1260,7 @@ export function Scene3DCanvas({
           inset: 0,
           pointerEvents: 'none',
           overflow: 'hidden',
+          zIndex: 4,
         }}
       />
 
@@ -1080,6 +1281,7 @@ export function Scene3DCanvas({
             color: '#f1f5f9',
             pointerEvents: 'none',
             fontSize: 12,
+            zIndex: 10,
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
@@ -1130,16 +1332,16 @@ export function Scene3DCanvas({
             position: 'absolute',
             left: tooltip.x,
             top: tooltip.y,
-            width: 268,
+            width: 284,
             padding: '10px 12px',
             borderRadius: 8,
-            background: 'rgba(9, 14, 26, 0.94)',
-            border: '1px solid rgba(148, 163, 184, 0.38)',
-            boxShadow: '0 10px 24px rgba(0, 0, 0, 0.5)',
+            background: '#090e1a',
+            border: '1px solid rgba(148, 163, 184, 0.45)',
+            boxShadow: '0 10px 24px rgba(0, 0, 0, 0.65)',
             color: '#f8fafc',
             pointerEvents: 'none',
             fontSize: 12,
-            zIndex: 20,
+            zIndex: 30,
           }}
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginBottom: 4 }}>
@@ -1149,10 +1351,34 @@ export function Scene3DCanvas({
           <div style={{ fontFamily: 'ui-monospace, monospace', fontSize: 11, color: '#a7f3d0', marginBottom: 3 }}>
             {tooltip.shape}
           </div>
-          <div style={{ fontSize: 11, color: '#cbd5e1', marginBottom: tooltip.formula ? 4 : 0 }}>
+          <div style={{ fontSize: 11, color: '#cbd5e1', marginBottom: tooltip.cellProvenance || tooltip.formula ? 4 : 0 }}>
             Flow: {tooltip.dataflow}
             {tooltip.params ? ` | ${tooltip.params} params` : ''}
           </div>
+          {tooltip.cellProvenance && (
+            <div
+              className="scene3d-cell-provenance"
+              style={{
+                borderTop: '1px solid rgba(56, 189, 248, 0.28)',
+                paddingTop: 5,
+                marginTop: 4,
+                marginBottom: tooltip.formula ? 4 : 0,
+              }}
+            >
+              <div style={{ fontFamily: 'ui-monospace, monospace', fontSize: 11, color: '#e0f2fe', fontWeight: 600 }}>
+                {tooltip.cellProvenance.pair}
+              </div>
+              <div
+                style={{
+                  fontFamily: 'ui-monospace, monospace',
+                  fontSize: 10.5,
+                  color: tooltip.cellProvenance.isMasked ? '#fca5a5' : '#6ee7b7',
+                }}
+              >
+                {tooltip.cellProvenance.status}
+              </div>
+            </div>
+          )}
           {tooltip.formula && (
             <div style={{ fontFamily: 'ui-monospace, monospace', fontSize: 10.5, color: '#fde68a', borderTop: '1px solid rgba(148,163,184,0.2)', paddingTop: 4 }}>
               {tooltip.formula}
